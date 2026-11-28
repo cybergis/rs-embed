@@ -11,6 +11,7 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 ### Changed
 
 - **`terrafm` uses TerraFM's published input preprocessing.** S2 surface reflectance is scaled with TerraFM's `s2_l2a` pretraining statistics instead of `/10000` and goes through the L2A patch-embedding stem (`is_l2a=True`) instead of the L1C stem; S1 is converted to dB and scaled with TerraFM's `s1` statistics instead of `log1p` + per-image percentile scaling. The vendored `terrafm.py` is updated from upstream. `terrafm` embeddings change: re-export earlier `terrafm` results.
+- **`agrifm` feeds bands in AgriFM's own order.** AgriFM takes the 10 m bands first (`B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12`), and its normalization statistics follow that order; rs-embed fed `B2..B12` in wavelength order, so channels 3–6 got the wrong bands and the wrong mean/std. `UserData` declarations are reordered automatically; raw `input_chw` arrays must now use the new order. `agrifm` embeddings change: re-export earlier `agrifm` results.
 
 ## [0.4.0] — 2026-11-01
 
