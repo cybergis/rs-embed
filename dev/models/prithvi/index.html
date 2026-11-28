@@ -2603,7 +2603,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code>, <code>C=6</code>, raw SR <code>0..10000</code> — adapter clips and replaces non-finite values</td>
+<td><code>CHW</code>, <code>C=6</code>, raw SR <code>0..10000</code> — adapter standardizes it (see <a href="#preprocessing-pipeline">Preprocessing Pipeline</a>)</td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2621,12 +2621,13 @@
     INPUT["S2 fetch"] --&gt; MODE{temporal_mode}
     MODE -- "single (default)" --&gt; S1["1 median composite\n[6,H,W]"]
     MODE -- "multi" --&gt; SN["T-frame series\n[T,6,H,W]\n(dup frames dropped)"]
-    S1 --&gt; PREP["Normalize → [0,1]\n→ per-frame resize or pad"]
+    S1 --&gt; PREP["Standardize (DN − mean) / std\n→ per-frame resize or pad"]
     SN --&gt; PREP
     PREP --&gt; SIDE["Auto-derive side inputs:\ntemporal per frame (year+DOY)\nlocation (lat+lon)"]
     SIDE --&gt; FWD["Prithvi encoder\n[B,6,T,H,W]"]
     FWD --&gt; POOL["pooled: vector (D,)\n(pooled over time+space)"]
     FWD --&gt; GRID["grid: patch-token grid (D,H',W')\n(pooled over time)"]</code></pre>
+<p><strong>Normalization.</strong> Each band is standardized with Prithvi-EO-2.0's pretraining statistics, as upstream <code>inference.py</code> does: <code>(DN - mean) / std</code>, with <code>mean = [1087, 1342, 1433, 2734, 1958, 1363]</code> and <code>std = [2248, 2179, 2178, 1850, 1242, 1049]</code> from the model's <code>config.json</code>, and no clipping. Nodata pixels (any band non-finite, or all six bands at or below 0, which is how the provider fills masked pixels) and padding are set to <code>0.0001</code>, upstream's nodata value.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
