@@ -115,7 +115,7 @@ def test_prithvi_batch_prefetch_passes_raw_input(monkeypatch):
     monkeypatch.setattr(
         pr,
         "_fetch_s2_prithvi6_chw",
-        lambda provider, spatial, temporal, **kw: np.full((6, 8, 8), 0.25, dtype=np.float32),
+        lambda provider, spatial, temporal, **kw: np.full((6, 8, 8), 2500.0, dtype=np.float32),
     )
 
     seen = []
@@ -135,7 +135,7 @@ def test_prithvi_batch_prefetch_passes_raw_input(monkeypatch):
     )
 
     assert len(out) == 3
-    assert all(v >= 2499.0 for v in seen)  # 0.25 * 10000
+    assert all(v >= 2499.0 for v in seen)  # raw SR DN reaches get_embedding unscaled
 
 
 def test_terrafm_batch_prefetch_passes_raw_input(monkeypatch):

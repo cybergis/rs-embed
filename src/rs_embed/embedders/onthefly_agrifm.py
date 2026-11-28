@@ -62,9 +62,13 @@ def ensure_torch() -> None:
         raise ModelError("This embedder requires torch installed.") from e
 
 
-_S2_10_BANDS = ["B2", "B3", "B4", "B5", "B6", "B7", "B8", "B8A", "B11", "B12"]
+# AgriFM's channel order: the 10 m bands first, then the 20 m bands. The paper lists
+# B2..B12, but the official example data (int16 h5) has a 10 m-sharp NIR band at
+# index 3 and a visible-correlated red-edge band at index 4, and the config stats
+# below follow the same order (index 3 is the NIR-like mean 5207 / std 2973).
+_S2_10_BANDS = ["B2", "B3", "B4", "B8", "B5", "B6", "B7", "B8A", "B11", "B12"]
 
-# AgriFM defaults from official config (S2 10-band statistics).
+# AgriFM defaults from official config (S2 10-band statistics), in _S2_10_BANDS order.
 _AGRIFM_S2_MEAN = np.array(
     [
         4179.192015478227,

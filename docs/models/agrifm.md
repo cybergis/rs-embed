@@ -27,9 +27,9 @@
 | Backend               | provider only (`gee` / `auto`)                                                     |
 | `TemporalSpec`        | `range` recommended — window split into `T` frames by the shared helper            |
 | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                      |
-| Default bands (order) | `B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12` (10-band)                              |
+| Default bands (order) | `B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12` (10-band; 10 m bands first, AgriFM's own order) |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`              |
-| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw SR `0..10000` |
+| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw SR `0..10000`, channels in the band order above |
 | Side inputs           | none (adapter builds the `T`-frame stack from provider fetch)                      |
 
 `T` is controlled by `RS_EMBED_AGRIFM_FRAMES` (default `8`). Values are clipped to raw S2 SR range `0..10000` before normalization.
