@@ -2628,6 +2628,7 @@
 <p class="admonition-title">Constraint</p>
 <p><code>image_size % patch_size == 0</code> is required.</p>
 </div>
+<p><strong>Normalization.</strong> The default, <code>official_stats</code>, applies Galileo's pretraining normalization to each S2 band: <code>(x - (mean - 2·std)) / (4·std)</code>, with mean and std from Galileo's pretraining statistics. This is what upstream <code>train.py</code> and <code>eval.py</code> use. <code>none</code> passes raw SR (<code>0..10000</code>) to the encoder, which Galileo was not trained on.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
@@ -2694,8 +2695,8 @@
 </tr>
 <tr>
 <td><code>RS_EMBED_GALILEO_NORM</code></td>
-<td><code>none</code></td>
-<td>S2 normalization mode (<code>none</code>, <code>unit_scale</code>, <code>per_tile_minmax</code>, <code>official_stats</code>)</td>
+<td><code>official_stats</code></td>
+<td>S2 normalization mode (<code>official_stats</code>, <code>unit_scale</code>, <code>per_tile_minmax</code>, <code>none</code>)</td>
 </tr>
 <tr>
 <td><code>RS_EMBED_GALILEO_ADD_LN</code></td>
@@ -2737,7 +2738,6 @@
 <span class="n">export</span> <span class="n">RS_EMBED_GALILEO_FRAMES</span><span class="o">=</span><span class="mi">8</span>              <span class="c1"># optional: pin a manual frame count</span>
 <span class="n">export</span> <span class="n">RS_EMBED_GALILEO_IMG</span><span class="o">=</span><span class="mi">64</span>
 <span class="n">export</span> <span class="n">RS_EMBED_GALILEO_PATCH</span><span class="o">=</span><span class="mi">8</span>
-<span class="n">export</span> <span class="n">RS_EMBED_GALILEO_NORM</span><span class="o">=</span><span class="n">official_stats</span>
 </code></pre></div>
 <hr />
 <h2 id="paper-links">Paper &amp; Links<a class="headerlink" href="#paper-links" title="Permanent link">&para;</a></h2>
