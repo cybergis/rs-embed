@@ -11,6 +11,7 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 ### Changed
 
 - **`terrafm` uses TerraFM's published input preprocessing.** S2 surface reflectance is scaled with TerraFM's `s2_l2a` pretraining statistics instead of `/10000` and goes through the L2A patch-embedding stem (`is_l2a=True`) instead of the L1C stem; S1 is converted to dB and scaled with TerraFM's `s1` statistics instead of `log1p` + per-image percentile scaling. The vendored `terrafm.py` is updated from upstream. `terrafm` embeddings change: re-export earlier `terrafm` results.
+- **`galileo` normalizes S2 the way Galileo was pretrained, by default.** `RS_EMBED_GALILEO_NORM` now defaults to `official_stats` instead of `none`, which passed raw SR (`0..10000`) to the encoder. `official_stats` also had the wrong formula: it now computes `(x - (mean - 2·std)) / (4·std)` per S2 band, as upstream `train.py` does, instead of `(x - mean) / std`. `galileo` embeddings change: re-export earlier `galileo` results.
 
 ## [0.4.0] — 2026-11-01
 

@@ -85,6 +85,8 @@ flowchart LR
 !!! warning "Constraint"
     `image_size % patch_size == 0` is required.
 
+**Normalization.** The default, `official_stats`, applies Galileo's pretraining normalization to each S2 band: `(x - (mean - 2·std)) / (4·std)`, with mean and std from Galileo's pretraining statistics. This is what upstream `train.py` and `eval.py` use. `none` passes raw SR (`0..10000`) to the encoder, which Galileo was not trained on.
+
 ---
 
 ## Architecture Concept
@@ -113,7 +115,7 @@ flowchart LR
 | `RS_EMBED_GALILEO_PATCH`         | `8`                         | Encoder patch size                                                                |
 | `RS_EMBED_GALILEO_TEMPORAL_MODE` | `auto`                      | `auto` / `single` / `multi` (see [Temporal Sampling](#temporal-sampling))         |
 | `RS_EMBED_GALILEO_FRAMES`        | unset                       | Manual frame-count override `T` (bypasses the adaptive monthly policy)            |
-| `RS_EMBED_GALILEO_NORM`          | `none`                      | S2 normalization mode (`none`, `unit_scale`, `per_tile_minmax`, `official_stats`) |
+| `RS_EMBED_GALILEO_NORM`          | `official_stats`            | S2 normalization mode (`official_stats`, `unit_scale`, `per_tile_minmax`, `none`) |
 | `RS_EMBED_GALILEO_ADD_LN`        | `1`                         | Add layer norm on encoder exit                                                    |
 | `RS_EMBED_GALILEO_MONTH`         | unset                       | Force a constant month (1..12) for all frames                                     |
 | `RS_EMBED_GALILEO_FETCH_WORKERS` | `8`                         | Prefetch workers for batch APIs                                                   |
@@ -152,7 +154,6 @@ export RS_EMBED_GALILEO_TEMPORAL_MODE=multi   # auto (default) | single | multi
 export RS_EMBED_GALILEO_FRAMES=8              # optional: pin a manual frame count
 export RS_EMBED_GALILEO_IMG=64
 export RS_EMBED_GALILEO_PATCH=8
-export RS_EMBED_GALILEO_NORM=official_stats
 ```
 
 ---
