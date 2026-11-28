@@ -42,7 +42,8 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -360,6 +361,34 @@ def _embed_group(rs: dict, spatial, temporal, group: list[str]) -> dict[str, np.
         return {m: repr(e) for m in group}
 
 
+# Grids already computed (or being computed) per (model, spatial, resolved temporal).
+# The UI re-embeds whenever the time window or model selection changes, so a request
+# usually repeats most of the previous one: an added model is the only one computed,
+# and a precomputed model whose year is unchanged is not refetched. A key whose
+# computation is still running is shared, not started twice. Errors are not kept,
+# so a failed model is retried on the next request.
+GRID_CACHE_MB = float(os.environ.get("GRID_CACHE_MB", "2048"))
+_grid_cache: OrderedDict[tuple, Future] = OrderedDict()  # LRU order: oldest first
+_grid_cache_lock = threading.Lock()
+
+
+def _trim_grid_cache() -> None:
+    """Drop least-recently-used finished grids until the cache fits ``GRID_CACHE_MB``."""
+    with _grid_cache_lock:
+        sizes = {
+            k: f.result().nbytes
+            for k, f in _grid_cache.items()
+            if f.done() and isinstance(f.result(), np.ndarray)
+        }
+        total = sum(sizes.values())
+        for k in list(_grid_cache):
+            if total <= GRID_CACHE_MB * 2**20:
+                break
+            if k in sizes:
+                total -= sizes[k]
+                del _grid_cache[k]
+
+
 def _embed_grids(
     rs: dict, spatial, models: list[str], start: str, end: str
 ) -> tuple[str, dict[str, np.ndarray | str]]:
@@ -367,18 +396,46 @@ def _embed_grids(
 
     Each model's temporal comes from ``_temporal`` on every path, so the same model
     gets the same year/window whether it is requested alone or with others. Models
-    resolving to the same temporal share one ``export_batch`` (one fetch); a model
-    alone in its temporal runs through ``get_embedding``. Groups do their own fetches,
-    so they run concurrently and the request takes as long as the slowest group.
+    found in the grid cache are reused; of the rest, models resolving to the same
+    temporal share one ``export_batch`` (one fetch) and a model alone in its temporal
+    runs through ``get_embedding``. Groups do their own fetches, so they run
+    concurrently and the request takes as long as the slowest group. The compute path
+    describes this request's work ("cached" when every model was reused).
     """
-    groups: dict[Any, list[str]] = {}
-    for m in models:
-        groups.setdefault(_temporal(rs, m, start, end), []).append(m)
-    grids: dict[str, np.ndarray | str] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(groups))) as pool:
-        for out in pool.map(lambda kv: _embed_group(rs, spatial, *kv), groups.items()):
-            grids.update(out)
-    compute = "export_batch" if any(len(g) > 1 for g in groups.values()) else "get_embedding"
+    futures: dict[str, Future] = {}
+    groups: dict[Any, list[str]] = {}  # temporal → models this request computes
+    with _grid_cache_lock:
+        for m in models:
+            t = _temporal(rs, m, start, end)
+            key = (m, spatial, t)
+            if key not in _grid_cache:
+                _grid_cache[key] = Future()
+                groups.setdefault(t, []).append(m)
+            _grid_cache.move_to_end(key)
+            futures[m] = _grid_cache[key]
+
+    def _run(t, group: list[str]) -> None:
+        out: dict[str, np.ndarray | str] = {}
+        try:
+            out = _embed_group(rs, spatial, t, group)
+        finally:  # resolve every future, so requests sharing a key never hang
+            for m in group:
+                g = out.get(m, "embedding did not finish")
+                if isinstance(g, str):
+                    with _grid_cache_lock:
+                        if _grid_cache.get((m, spatial, t)) is futures[m]:
+                            del _grid_cache[(m, spatial, t)]
+                futures[m].set_result(g)
+
+    if groups:
+        with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+            list(pool.map(lambda kv: _run(*kv), groups.items()))
+        _trim_grid_cache()
+    grids = {m: f.result() for m, f in futures.items()}
+    if any(len(g) > 1 for g in groups.values()):
+        compute = "export_batch"
+    else:
+        compute = "get_embedding" if groups else "cached"
     return compute, grids
 
 

@@ -100,6 +100,12 @@
   .gcard .gzoom{position:absolute;top:3px;right:3px;width:20px;height:20px;line-height:1;padding:0;
         border:none;border-radius:5px;background:rgba(15,23,32,.62);color:#fff;font-size:12px;cursor:pointer}
   .gcard .gzoom:hover{background:rgba(15,23,32,.85)}
+  .gcard.stale img,.gcard.stale .e{opacity:.4}
+  .gcard.stale::after{content:'';position:absolute;top:calc(50% - 18px);left:calc(50% - 8px);width:16px;height:16px;
+        border:2px solid #ccc;border-top-color:var(--citrus);border-radius:50%;animation:s .7s linear infinite}
+  .gcard.pending{cursor:default}
+  .gcard .gph{aspect-ratio:1;display:flex;align-items:center;justify-content:center;background:#f3efe6}
+  .gcard .gph .spin{margin:0}
   .gcard.err{cursor:default;padding:6px}
   .gcard.err .e{color:#b3261e;font-size:10px;margin-top:3px;word-break:break-word}
   /* embedding overlay controls (in the results bubble) */
@@ -224,7 +230,8 @@
         <div class="hint">
           <b>Right-click</b> a spot → a <b>2 km box</b>.<br>
           <b>Right-click &amp; drag</b> a diagonal → a freeform box.<br>
-          A Sentinel-2 preview pops up; confirm it to embed.
+          A Sentinel-2 preview pops up; confirm it to embed.<br>
+          Then changing the models or time range updates the results.
         </div>
         <div id="selinfo" class="status" style="margin-top:8px">No ROI selected.</div>
       </div>
@@ -390,6 +397,7 @@ map.getPane('embedPane').style.pointerEvents = 'none';
 let geometry = null;     // {type:'point',lon,lat} | {type:'bbox',minlon,...}
 let roiLayer = null;     // the box drawn on the map
 let embedOverlay = null; // L.imageOverlay of the currently shown embedding (PCA-RGB)
+let embedOverlayModel = null;  // model shown by embedOverlay
 let drawing = false, startLL = null, dragRect = null;
 const KM = 1/111.0;      // ~degrees latitude per km
 
@@ -437,7 +445,12 @@ function handleMapPick(e, movedPx){
   else setBBox(L.latLngBounds(startLL, e.latlng));
 }
 
-function clearRoi(){ if (roiLayer){ map.removeLayer(roiLayer); roiLayer = null; } clearEmbedOverlay(); clearResultsPanel(); }
+function clearRoi(){
+  if (roiLayer){ map.removeLayer(roiLayer); roiLayer = null; }
+  embedLive = false; lastEmbedBody = null; embedSeq++;   // drop any in-flight result
+  window.lastResults = null;
+  clearEmbedOverlay(); clearResultsPanel();
+}
 function roiStatus(t){ ['selinfo','useStatus'].forEach(id=>{ const e=document.getElementById(id); if(e) e.textContent=t; }); }
 
 const POINT_BUFFER_M = 2048;   // matches the server's PreviewReq.buffer_m for point geometries
@@ -474,6 +487,12 @@ let useApp = null;               // open Use application: null|'similarity'|'pre
 let HEADS = null;                // /api/heads response
 const checked = new Set(['gse']);
 function selectedModels(){ return MODELS.filter(m => checked.has(m.id)).map(m=>m.id); }
+// Once an ROI is confirmed, its results follow the time window and the model
+// selection: each change re-embeds (the server reuses grids it already has).
+let embedLive = false;        // the current ROI has been confirmed
+let lastEmbedBody = null;     // /api/embed body of the latest request
+let embedSeq = 0;             // only the latest request may render
+let autoEmbedTimer = null;
 
 // ── month-range state (shared by the slider and the year/month picker) ──
 const MIN_Y = 2017, MAX_Y = 2025, MAXIDX = (MAX_Y-MIN_Y)*12 + 11;
@@ -496,11 +515,20 @@ function annualYear(id, end){
   const m = MODELS.find(x=>x.id===id) || {};
   return m.type === 'precomputed' ? (m.fixed_year ?? +end.slice(0,4)) : null;
 }
-// rs-embed temporal for a model over the month window [start, end] ('YYYY-MM', end inclusive)
-function temporalFor(id, start, end){
+// Temporal a model runs with over the month window [start, end] ('YYYY-MM', end
+// inclusive), in the shape of the `temporal` field of /api/embed.
+function temporalOf(id, start, end){
   const y = annualYear(id, end);
-  return y !== null ? `TemporalSpec.year(${y})`
-                    : `TemporalSpec.range("${start}-01", "${monthAfter(end)}-01")`;
+  return y !== null ? {mode:'year', year:y}
+                    : {mode:'range', start:`${start}-01`, end:`${monthAfter(end)}-01`};
+}
+const sameTemporal = (a, b) => !!a && !!b && a.mode === b.mode &&
+  (a.mode === 'year' ? a.year === b.year : a.start === b.start && a.end === b.end);
+// rs-embed temporal for a model over the month window, as Python source
+function temporalFor(id, start, end){
+  const t = temporalOf(id, start, end);
+  return t.mode === 'year' ? `TemporalSpec.year(${t.year})`
+                           : `TemporalSpec.range("${t.start}", "${t.end}")`;
 }
 // Label for the temporal a model actually ran with (the `temporal` field of /api/embed).
 function timeLabel(t){
@@ -547,6 +575,9 @@ slider.noUiSlider.on('update', vals => {
   tStart = Math.round(+vals[0]); tEnd = Math.round(+vals[1]);
   refreshTimeUI();
 });
+// 'set' fires on handle release and on applyView's set() (an axis zoom can clamp the
+// window), not on every drag step — so the embedding is redone once per change.
+slider.noUiSlider.on('set', () => scheduleAutoEmbed());
 
 // overview/axis slider: its two handles bound the visible window of the detail
 // slider over the full 2017–2025 timeline. Drag the bar to pan, ends to zoom.
@@ -595,7 +626,7 @@ async function loadModels(){
       arr.forEach(m => {
         const lab = document.createElement('label');
         const cb = document.createElement('input'); cb.type='checkbox'; cb.value=m.id; cb.checked=checked.has(m.id);
-        cb.onchange = () => { cb.checked ? checked.add(m.id) : checked.delete(m.id); updateQuery(); };
+        cb.onchange = () => { cb.checked ? checked.add(m.id) : checked.delete(m.id); updateQuery(); scheduleAutoEmbed(); };
         const span = document.createElement('span'); span.textContent = m.id;
         const bdg = document.createElement('span');
         bdg.className = 'badge '+(m.type==='precomputed' ? 'pc'
@@ -611,7 +642,7 @@ async function loadModels(){
     updateQuery();
   }catch(e){ box.textContent = 'failed to load models: '+e; }
 }
-function refreshChecks(){ document.querySelectorAll('#models input').forEach(cb=>cb.checked=checked.has(cb.value)); updateQuery(); }
+function refreshChecks(){ document.querySelectorAll('#models input').forEach(cb=>cb.checked=checked.has(cb.value)); updateQuery(); scheduleAutoEmbed(); }
 document.getElementById('selAll').onclick  = () => { MODELS.forEach(m=>checked.add(m.id)); refreshChecks(); };
 document.getElementById('selNone').onclick = () => { checked.clear(); refreshChecks(); };
 document.getElementById('selPc').onclick   = () => { checked.clear(); MODELS.filter(m=>m.type==='precomputed').forEach(m=>checked.add(m.id)); refreshChecks(); };
@@ -747,20 +778,24 @@ async function onRoiChanged(center){
   }catch(e){ pop.setContent('<div class="pop">⚠️ preview failed: '+e+'</div>'); }
 }
 
-function modelCardHTML(x, i){
+function modelCardHTML(x, i, cls=''){
   const badge = `<span class="badge ${x.type==='precomputed'?'pc':'otf'}">${x.type==='precomputed'?'precomp':'on-the-fly'}</span>`;
   if (x.ok){
-    return `<div class="gcard" data-model="${x.model}" onclick="selectEmbedOverlay('${x.model}')" title="click → show on map">`+
+    const active = x.model === embedOverlayModel ? ' active' : '';
+    return `<div class="gcard${active} ${cls}" data-model="${x.model}" onclick="selectEmbedOverlay('${x.model}')" title="click → show on map">`+
       `<button class="gzoom" title="enlarge" onclick="event.stopPropagation();openLightbox(${i})">⤢</button>`+
       `<img src="${x.image}" alt="PCA-RGB"><div class="gcap">${x.model}<small>${timeLabel(x.temporal)}</small></div></div>`;
   }
-  return `<div class="gcard err"><div class="gcap">${x.model}${badge}</div><div class="e">${x.error}</div></div>`;
+  return `<div class="gcard err ${cls}"><div class="gcap">${x.model}${badge}</div><div class="e">${x.error}</div></div>`;
 }
+const pendingCardHTML = id =>
+  `<div class="gcard pending"><div class="gph"><span class="spin"></span></div><div class="gcap">${id}<small>embedding…</small></div></div>`;
 
 // ── embedding map overlay: scale the PCA-RGB grid to the ROI box on the map ──
 function ovOpacityVal(){ const o = document.getElementById('ovOpacity'); return o ? +o.value : 0.7; }
 function clearEmbedOverlay(){
   if (embedOverlay){ map.removeLayer(embedOverlay); embedOverlay = null; }
+  embedOverlayModel = null;
   const info = document.getElementById('ovInfo'); if (info) info.textContent = '';
   document.querySelectorAll('.gcard.active').forEach(c => c.classList.remove('active'));
 }
@@ -776,6 +811,7 @@ function selectEmbedOverlay(model){
   if (embedOverlay) map.removeLayer(embedOverlay);
   embedOverlay = L.imageOverlay(x.image, bounds,
     {opacity: ovOpacityVal(), pane: 'embedPane', className: 'embed-ov', interactive: false}).addTo(map);
+  embedOverlayModel = model;
   const info = document.getElementById('ovInfo');
   if (info) info.innerHTML =
     `<b>${x.model}</b> · ${timeLabel(x.temporal)} · grid ${x.grid_hw[0]}×${x.grid_hw[1]} → ROI · dim ${x.dim} · ‖v‖=${x.norm.toFixed(2)}`;
@@ -814,7 +850,7 @@ function clearResultsPanel(){
     const e = document.getElementById(id); if (e) e.innerHTML = '';
   });
 }
-function renderResultsPanel(j){
+function renderResultsPanel(j, scroll=true){
   const ok = j.results.filter(r => r.ok);
   const ctrl = ok.length ?
     `<div class="ovctl"><label>Show on map</label>`+
@@ -822,7 +858,7 @@ function renderResultsPanel(j){
         ok.map(r=>`<option value="${r.model}">${r.model}</option>`).join('')+
       `</select></div>`+
     `<div class="ovctl"><label>Opacity</label>`+
-      `<input id="ovOpacity" type="range" min="0.15" max="1" step="0.05" value="0.7" oninput="setEmbedOpacity(this.value)">`+
+      `<input id="ovOpacity" type="range" min="0.15" max="1" step="0.05" value="${ovOpacityVal()}" oninput="setEmbedOpacity(this.value)">`+
       `<button onclick="clearEmbedOverlay()">hide</button></div>`+
     `<div id="ovInfo"></div>`
     : `<div class="hint">No embedding produced — see errors below.</div>`;
@@ -835,14 +871,39 @@ function renderResultsPanel(j){
   document.getElementById('resultsNote').innerHTML = note + dl;   // save link last → bottom of the panel
   const sec = document.getElementById('resultsSec');
   sec.style.display = '';
-  sec.scrollIntoView({behavior:'smooth', block:'nearest'});
+  if (scroll) sec.scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+// While a request runs, show what the panel will hold: results that stay the same as
+// they are, results being recomputed dimmed, newly checked models as spinners.
+function showResultsUpdating(models){
+  const prev = window.lastResults || [];
+  if (embedOverlayModel && !models.includes(embedOverlayModel)) clearEmbedOverlay();
+  document.getElementById('resultsCards').innerHTML = models.map(id => {
+    const i = prev.findIndex(r => r.model === id);
+    if (i < 0) return pendingCardHTML(id);
+    const same = prev[i].ok && sameTemporal(prev[i].temporal, temporalOf(id, startStr(), endStr()));
+    return modelCardHTML(prev[i], i, same ? '' : 'stale');
+  }).join('');
+  document.getElementById('resultsCount').innerHTML = '<span class="spin"></span>updating…';
+  document.getElementById('resultsSec').style.display = '';
+}
+// Re-embed the confirmed ROI after its time window or model selection changed.
+// Debounced so a burst of checkbox clicks becomes one request.
+function scheduleAutoEmbed(){
+  clearTimeout(autoEmbedTimer);
+  autoEmbedTimer = setTimeout(() => {
+    if (!embedLive || currentTab !== 'extract' || !geometry) return;
+    if (embedBody(selectedModels()) === lastEmbedBody) return;   // e.g. an axis pan
+    runEmbed(null);
+  }, 400);
 }
 // /api/embed for the current ROI/time/models. A request with the same body that is
 // already in flight (started by onRoiChanged) is reused instead of sent again; a
 // failed one is forgotten so the next Confirm retries.
 let pendingEmbed = null;   // {body, promise}
+const embedBody = models => JSON.stringify({geometry, start:startStr(), end:endStr(), models});
 function startEmbed(models){
-  const body = JSON.stringify({geometry, start:startStr(), end:endStr(), models});
+  const body = embedBody(models);
   if (pendingEmbed && pendingEmbed.body === body) return pendingEmbed.promise;
   const entry = {body};
   const forget = () => { if (pendingEmbed === entry) pendingEmbed = null; };
@@ -853,25 +914,44 @@ function startEmbed(models){
   pendingEmbed = entry;
   return entry.promise;
 }
+// Embed the ROI with the selected models. `pop` is the preview bubble on Confirm;
+// without it this is an update of the results already in the panel.
 async function runEmbed(pop){
   const models = selectedModels();
-  if (!models.length){ if(pop) pop.setContent('<div class="pop">Select at least one model.</div>'); return; }
+  const seq = ++embedSeq;
+  embedLive = true;
+  lastEmbedBody = embedBody(models);
+  if (!pop) map.closePopup();               // a leftover preview/error bubble
+  if (!models.length){
+    if (pop) pop.setContent('<div class="pop">Select at least one model.</div>');
+    else { window.lastResults = []; clearEmbedOverlay(); clearResultsPanel(); }
+    return;
+  }
   if (pop) pop.setContent('<div class="pop"><span class="spin"></span>Embedding '+models.length+' model(s)…<br><span class="status">on-the-fly models may download checkpoints on first use.</span></div>');
+  else showResultsUpdating(models);
+  const fail = msg => {
+    if (pop){ pop.setContent('<div class="pop">⚠️ '+msg+'</div>'); return; }
+    window.lastResults = []; clearEmbedOverlay();
+    ['resultsCtrl','resultsCards','resultsCount'].forEach(id => document.getElementById(id).innerHTML = '');
+    document.getElementById('resultsNote').innerHTML = '<div class="card"><div class="err">⚠️ '+msg+'</div></div>';
+    lastEmbedBody = null;                   // let the same selection retry
+  };
   try{
     const j = await startEmbed(models);
-    if (j.error){ if(pop) pop.setContent('<div class="pop">⚠️ '+j.error+'</div>'); return; }
+    if (seq !== embedSeq){ if (pop) map.closePopup(pop); return; }   // a newer change took over
+    if (j.error){ fail(j.error); return; }
     window.lastResults = j.results;
     window.lastEmbedBounds = roiLayer ? roiLayer.getBounds() : null;  // overlay extent
     if (pop) map.closePopup(pop);            // free the map — results go to the panel
-    renderResultsPanel(j);
-    // auto-show the first successful embedding on the map
-    const first = j.results.find(r => r.ok);
-    if (first) selectEmbedOverlay(first.model);
+    renderResultsPanel(j, !!pop);
+    // keep the embedding shown on the map across an update, else show the first one
+    const show = j.results.find(r => r.ok && r.model === embedOverlayModel) || j.results.find(r => r.ok);
+    if (show) selectEmbedOverlay(show.model); else clearEmbedOverlay();
     const okCount = j.results.filter(r => r.ok).length;
-    showToast(okCount
-      ? `✓ ${okCount} embedding(s) ready — see <span class="tk">Results</span> in the panel →`
-      : `⚠ No embedding produced — see <span class="tk">Results</span> in the panel →`);
-  }catch(e){ if(pop) pop.setContent('<div class="pop">⚠️ embed failed: '+e+'</div>'); }
+    showToast(!okCount ? `⚠ No embedding produced — see <span class="tk">Results</span> in the panel →`
+      : pop ? `✓ ${okCount} embedding(s) ready — see <span class="tk">Results</span> in the panel →`
+            : `✓ Results updated · ${okCount} embedding(s)`);
+  }catch(e){ if (seq === embedSeq) fail('embed failed: '+e); }
 }
 
 // ── Tabs (Extract | Use) + application gallery ──────────────────────────────
@@ -884,6 +964,7 @@ function setTab(t){
   if (t === 'use'){ renderAppCards(); closeApp(); }   // land on the gallery
   else { simClear(); useApp = null; }
   updateQuery();
+  scheduleAutoEmbed();   // catch up with time changes made on the Use tab
 }
 document.getElementById('tabExtract').onclick = () => setTab('extract');
 document.getElementById('tabUse').onclick = () => setTab('use');
