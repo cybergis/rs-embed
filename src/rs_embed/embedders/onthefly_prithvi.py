@@ -181,10 +181,23 @@ def _build_prithvi_embedding(
 
 
 # -------------------------
-# Provider: Sentinel-2 -> Prithvi 6-band (CHW float32 in [0,1])
+# Provider: Sentinel-2 -> Prithvi 6-band (raw SR DN, CHW float32)
 # -------------------------
-PRITHVI_S2_BANDS_SRC = ["B2", "B3", "B4", "B8", "B11", "B12"]
+# NIR_NARROW resolves to B8A, matching HLS's narrow NIR band.
 PRITHVI_S2_BANDS_DST = ["BLUE", "GREEN", "RED", "NIR_NARROW", "SWIR_1", "SWIR_2"]
+
+# Prithvi-EO-2.0 standardizes each band with its pretraining statistics, as upstream
+# inference.py does: ``np.where(img == NO_DATA, NO_DATA_FLOAT, (img - mean) / std)``.
+# The values are ``pretrained_cfg.mean/std`` of every released variant's HF
+# config.json (identical across 100M/300M/600M); _load_prithvi_cached checks each
+# loaded config against them.
+_PRITHVI_MEAN = np.array([1087.0, 1342.0, 1433.0, 2734.0, 1958.0, 1363.0], dtype=np.float32)
+_PRITHVI_STD = np.array([2248.0, 2179.0, 2178.0, 1850.0, 1242.0, 1049.0], dtype=np.float32)
+_PRITHVI_NODATA_FLOAT = 0.0001
+_PRITHVI_NORM_META = {
+    "normalization": "pretrain_mean_std",
+    "nodata_value": _PRITHVI_NODATA_FLOAT,
+}
 _PRITHVI_VARIANT_TO_MODEL_KEY = {
     "prithvi_eo_v2_100_tl": "prithvi_eo_v2_100_tl",
     "100_tl": "prithvi_eo_v2_100_tl",
@@ -444,9 +457,10 @@ def _fetch_s2_prithvi6_chw(
     composite: str = "median",
     fill_value: float = 0.0,
 ) -> np.ndarray:
-    """
-    Returns CHW float32 [6,H,W] normalized to [0,1] from S2 SR (scaled by 1/10000).
+    """Fetch an S2 6-band composite as raw SR DN, CHW float32 [6,H,W].
+
     Uses provider.get_region_3857(spatial) to define the sampling rectangle.
+    Standardization happens later in :func:`_prithvi_standardize`.
     """
     # Use semantic aliases (BLUE/GREEN/...) so provider alias resolution stays centralized.
     x_chw = _fetch_collection_patch_chw(
@@ -460,12 +474,7 @@ def _fetch_s2_prithvi6_chw(
         composite=composite,
         fill_value=fill_value,
     )
-
-    # S2 SR scaling: 0..10000
-    x_chw = x_chw / 10000.0
-    x_chw = np.clip(x_chw, 0.0, 1.0)
-    x_chw = np.nan_to_num(x_chw, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
-    return x_chw
+    return np.asarray(x_chw, dtype=np.float32)
 
 
 def _fetch_s2_prithvi6_tchw(
@@ -498,11 +507,24 @@ def _fetch_s2_prithvi6_tchw(
     )
 
 
-def _raw_tchw_to_unit(x_tchw: np.ndarray) -> np.ndarray:
-    """Scale raw S2 SR series [T,6,H,W] in 0..10000 to [0,1] float32."""
-    x = np.asarray(x_tchw, dtype=np.float32) / 10000.0
-    x = np.clip(x, 0.0, 1.0)
-    return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+def _prithvi_standardize(raw: np.ndarray) -> np.ndarray:
+    """Standardize raw S2 SR DN ``[6,H,W]`` or ``[T,6,H,W]`` as Prithvi was pretrained.
+
+    ``(DN - mean) / std`` per band with no clipping, and nodata pixels set to
+    0.0001, as upstream inference.py does. A pixel is nodata when any band is
+    non-finite or all six bands are <= 0: providers fill masked pixels with
+    ``fill_value`` (0 by default), and no valid surface reads 0 in every band.
+    """
+    x = np.asarray(raw, dtype=np.float32)
+    if x.ndim not in (3, 4) or int(x.shape[-3]) != len(_PRITHVI_MEAN):
+        raise ModelError(
+            f"Prithvi expects [6,H,W] or [T,6,H,W] raw SR, got {getattr(raw, 'shape', None)}"
+        )
+    nodata = ~np.isfinite(x).all(axis=-3) | (x <= 0).all(axis=-3)
+    with np.errstate(invalid="ignore"):
+        z = (x - _PRITHVI_MEAN[:, None, None]) / _PRITHVI_STD[:, None, None]
+    z = np.where(np.expand_dims(nodata, -3), np.float32(_PRITHVI_NODATA_FLOAT), z)
+    return z.astype(np.float32)
 
 
 def _drop_duplicate_frames(x_tchw: np.ndarray, dates: list[str]) -> tuple[np.ndarray, list[str]]:
@@ -633,6 +655,23 @@ def _spatial_center_lon_lat(spatial: SpatialSpec) -> tuple[float, float]:
 # -------------------------
 
 
+def _check_prithvi_norm_stats(config: dict[str, Any], cfg_path: str) -> None:
+    """Raise if a checkpoint's pretraining mean/std differ from _PRITHVI_MEAN/_STD."""
+    mean = np.asarray(config.get("mean", ()), dtype=np.float32)
+    std = np.asarray(config.get("std", ()), dtype=np.float32)
+    if not (
+        mean.shape == _PRITHVI_MEAN.shape
+        and std.shape == _PRITHVI_STD.shape
+        and np.allclose(mean, _PRITHVI_MEAN)
+        and np.allclose(std, _PRITHVI_STD)
+    ):
+        raise ModelError(
+            f"Prithvi config {cfg_path!r} has pretraining mean={mean.tolist()} "
+            f"std={std.tolist()}, but rs-embed standardizes with "
+            f"mean={_PRITHVI_MEAN.tolist()} std={_PRITHVI_STD.tolist()}."
+        )
+
+
 @lru_cache(maxsize=8)
 def _load_prithvi_cached(
     model_key: str,
@@ -651,6 +690,7 @@ def _load_prithvi_cached(
 
     if not isinstance(config, dict) or not config:
         raise ModelError(f"Invalid Prithvi config at {cfg_path!r}.")
+    _check_prithvi_norm_stats(config, cfg_path)
 
     config = dict(config)
     config["num_frames"] = int(num_frames)
@@ -1236,9 +1276,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 raise ModelError(
                     f"input_chw must be CHW with 6 bands for prithvi, got {getattr(input_chw, 'shape', None)}"
                 )
-            x_chw = input_chw.astype(np.float32) / 10000.0
-            x_chw = np.clip(x_chw, 0.0, 1.0)
-            x_chw = np.nan_to_num(x_chw, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+            x_chw = np.asarray(input_chw, dtype=np.float32)
 
         # Optional: inspect on-the-fly provider input
         from ..tools.inspection import (
@@ -1254,7 +1292,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             sensor=sensor,
             name="provider_s2_prithvi6_chw",
             expected_channels=6,
-            value_range=(0.0, 1.0),
+            value_range=(0.0, 10000.0),
             fill_value=float(sensor.fill_value),
             meta=check_meta,
         )
@@ -1275,7 +1313,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     path=os.path.join(sd, fn),
                     bands=(2, 1, 0),
                     vmin=0.0,
-                    vmax=1.0,
+                    vmax=10000.0,
                 )
                 check_meta.setdefault("input_checks_artifacts", []).append(
                     {"name": "quicklook_rgb", "path": os.path.join(sd, fn)}
@@ -1285,8 +1323,8 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     {"name": "quicklook_rgb", "error": repr(_e)}
                 )
         x_chw, prep_meta = _prepare_prithvi_chw(
-            x_chw,
-            fill_value=float(sensor.fill_value),
+            _prithvi_standardize(x_chw),
+            fill_value=_PRITHVI_NODATA_FLOAT,
         )
 
         # coords: use temporal mid-date and ROI center (EPSG:4326).
@@ -1322,6 +1360,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 "coords_encoding": coords_encoding,
                 "num_frames": num_frames,
                 "input_hw": (int(x_chw.shape[1]), int(x_chw.shape[2])),
+                **_PRITHVI_NORM_META,
                 **prep_meta,
                 **check_meta,
             },
@@ -1407,9 +1446,9 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             n_distinct=count_distinct_frames(raw_tchw),
         )
 
-        x_tchw = _raw_tchw_to_unit(raw_tchw)
+        x_tchw = _prithvi_standardize(raw_tchw)
         x_tchw, dates = _drop_duplicate_frames(x_tchw, dates)
-        x_tchw, prep_meta = _prepare_prithvi_tchw(x_tchw, fill_value=float(sensor.fill_value))
+        x_tchw, prep_meta = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)
         n_frames = int(x_tchw.shape[0])
 
         model, wmeta, dev = _load_prithvi(
@@ -1451,6 +1490,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 "pretrained": bool(pretrained),
                 "coords_encoding": coords_encoding,
                 "input_hw": (int(x_tchw.shape[-2]), int(x_tchw.shape[-1])),
+                **_PRITHVI_NORM_META,
                 **spacing_meta,
                 **prep_meta,
             },
@@ -1498,9 +1538,9 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         provider = self._get_provider(backend)
 
         def _fetch_raw(sq: SpatialSpec) -> np.ndarray:
+            # Raw SR DN either way; from_inputs standardizes and detects 4D series.
             if multi:
-                # Raw [T,6,H,W] in 0..10000; from_inputs detects the 4D shape.
-                raw = _fetch_s2_prithvi6_tchw(
+                return _fetch_s2_prithvi6_tchw(
                     provider,
                     spatial=sq,
                     temporal=t,
@@ -1509,9 +1549,8 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     cloudy_pct=int(sensor.cloudy_pct),
                     composite=str(sensor.composite),
                     fill_value=float(sensor.fill_value),
-                )
-                return np.clip(raw, 0.0, 10000.0).astype(np.float32)
-            x_chw = _fetch_s2_prithvi6_chw(
+                ).astype(np.float32)
+            return _fetch_s2_prithvi6_chw(
                 provider,
                 spatial=sq,
                 temporal=t,
@@ -1520,8 +1559,6 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 composite=str(sensor.composite),
                 fill_value=float(sensor.fill_value),
             )
-            # get_embedding(input_chw=...) expects raw SR in [0..10000]
-            return np.clip(x_chw * 10000.0, 0.0, 10000.0).astype(np.float32)
 
         # Square-fetch each ROI; the per-item ROI window rides in geo_rois and is
         # forwarded as _roi_windows_geo so each item's output is cropped back.
@@ -1624,12 +1661,9 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 raise ModelError(
                     f"input_chw must be CHW with 6 bands for prithvi, got {getattr(input_chw, 'shape', None)} at index={i}"
                 )
-            x_chw = input_chw.astype(np.float32) / 10000.0
-            x_chw = np.clip(x_chw, 0.0, 1.0)
-            x_chw = np.nan_to_num(x_chw, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
             x_chw, item_prep = _prepare_prithvi_chw(
-                x_chw,
-                fill_value=float(sensor.fill_value),
+                _prithvi_standardize(input_chw),
+                fill_value=_PRITHVI_NODATA_FLOAT,
             )
             x_prepared.append(x_chw)
             shape_preps.append(item_prep.get("shape_prep"))
@@ -1689,6 +1723,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                             "batch_infer": True,
                             "input_override": True,
                             "shape_prep": shape_preps[i],
+                            **_PRITHVI_NORM_META,
                             **wmeta,
                         },
                     )
@@ -1758,9 +1793,9 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     f"input_chw must be CHW or TCHW with 6 bands for prithvi, "
                     f"got {getattr(arr, 'shape', None)} at index={i}"
                 )
-            x_tchw = _raw_tchw_to_unit(raw_tchw)
+            x_tchw = _prithvi_standardize(raw_tchw)
             x_tchw, dates = _drop_duplicate_frames(x_tchw, dates)
-            x_tchw, item_prep = _prepare_prithvi_tchw(x_tchw, fill_value=float(sensor.fill_value))
+            x_tchw, item_prep = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)
             prepared.append(x_tchw)
             shape_preps.append(item_prep.get("shape_prep"))
             item_dates.append(dates)
@@ -1833,6 +1868,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                             "input_hw": (int(x_item.shape[-2]), int(x_item.shape[-1])),
                             "batch_infer": True,
                             "shape_prep": shape_preps[i],
+                            **_PRITHVI_NORM_META,
                             **spacing_meta,
                         },
                     )

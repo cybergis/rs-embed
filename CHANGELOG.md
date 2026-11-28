@@ -11,6 +11,7 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 ### Changed
 
 - **`terrafm` uses TerraFM's published input preprocessing.** S2 surface reflectance is scaled with TerraFM's `s2_l2a` pretraining statistics instead of `/10000` and goes through the L2A patch-embedding stem (`is_l2a=True`) instead of the L1C stem; S1 is converted to dB and scaled with TerraFM's `s1` statistics instead of `log1p` + per-image percentile scaling. The vendored `terrafm.py` is updated from upstream. `terrafm` embeddings change: re-export earlier `terrafm` results.
+- **`prithvi` standardizes S2 the way Prithvi-EO-2.0 was pretrained.** Each band is now standardized with the pretraining mean/std from the model's `config.json` (`(DN - mean) / std`, no clipping) instead of `/10000` clipped to `[0, 1]`, and nodata pixels and padding are set to `0.0001` as upstream `inference.py` does. `prithvi` embeddings change: re-export earlier `prithvi` results.
 
 ## [0.4.0] — 2026-11-01
 

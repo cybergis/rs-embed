@@ -126,6 +126,8 @@ def test_load_prithvi_cached_uses_vendored_runtime(monkeypatch, tmp_path):
                     "mask_ratio": 0.75,
                     "norm_pix_loss": False,
                     "bands": ["B02", "B03", "B04", "B05", "B06", "B07"],
+                    "mean": [1087.0, 1342.0, 1433.0, 2734.0, 1958.0, 1363.0],
+                    "std": [2248.0, 2179.0, 2178.0, 1850.0, 1242.0, 1049.0],
                 }
             }
         ),

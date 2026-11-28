@@ -34,7 +34,7 @@
 | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                                 |
 | Default bands (order) | `BLUE, GREEN, RED, NIR_NARROW, SWIR_1, SWIR_2` (6-band, S2 semantic names)                    |
 | Default fetch         | `scale_m=30` (note: **not** 10 m), `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`    |
-| `input_chw`           | `CHW`, `C=6`, raw SR `0..10000` — adapter clips and replaces non-finite values                |
+| `input_chw`           | `CHW`, `C=6`, raw SR `0..10000` — adapter standardizes it (see [Preprocessing Pipeline](#preprocessing-pipeline)) |
 | Side inputs           | **required** temporal coords `(year, day_of_year)` and location coords `(lat, lon)` — **auto-derived** by adapter from window midpoint and ROI center |
 
 ---
@@ -49,13 +49,15 @@ flowchart LR
     INPUT["S2 fetch"] --> MODE{temporal_mode}
     MODE -- "single (default)" --> S1["1 median composite\n[6,H,W]"]
     MODE -- "multi" --> SN["T-frame series\n[T,6,H,W]\n(dup frames dropped)"]
-    S1 --> PREP["Normalize → [0,1]\n→ per-frame resize or pad"]
+    S1 --> PREP["Standardize (DN − mean) / std\n→ per-frame resize or pad"]
     SN --> PREP
     PREP --> SIDE["Auto-derive side inputs:\ntemporal per frame (year+DOY)\nlocation (lat+lon)"]
     SIDE --> FWD["Prithvi encoder\n[B,6,T,H,W]"]
     FWD --> POOL["pooled: vector (D,)\n(pooled over time+space)"]
     FWD --> GRID["grid: patch-token grid (D,H',W')\n(pooled over time)"]
 ```
+
+**Normalization.** Each band is standardized with Prithvi-EO-2.0's pretraining statistics, as upstream `inference.py` does: `(DN - mean) / std`, with `mean = [1087, 1342, 1433, 2734, 1958, 1363]` and `std = [2248, 2179, 2178, 1850, 1242, 1049]` from the model's `config.json`, and no clipping. Nodata pixels (any band non-finite, or all six bands at or below 0, which is how the provider fills masked pixels) and padding are set to `0.0001`, upstream's nodata value.
 
 ---
 
