@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../../assets/logo/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -2586,7 +2586,7 @@
 </tr>
 <tr>
 <td>Default bands (order)</td>
-<td><code>B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12</code> (10-band)</td>
+<td><code>B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12</code> (10-band; 10 m bands first, AgriFM's own order)</td>
 </tr>
 <tr>
 <td>Default fetch</td>
@@ -2594,7 +2594,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw SR <code>0..10000</code></td>
+<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw SR <code>0..10000</code>, channels in the band order above</td>
 </tr>
 <tr>
 <td>Side inputs</td>
