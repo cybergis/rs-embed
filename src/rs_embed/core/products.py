@@ -205,6 +205,13 @@ def classify_product_match(given: str, native: str, accepts: Iterable[str] = ())
         return "exact" if same else "incompatible"
     if g is n:
         return "exact"
-    if any(get_product(a) is g for a in accepts):
+    if any(_require_product(a) is g for a in accepts):
         return "accepted"
     return "incompatible"
+
+
+def _require_product(name: str) -> Product:
+    found = find_product(name)
+    if found is None:
+        raise SpecError(f"Unknown product {name!r}; known products: {sorted(PRODUCTS)}.")
+    return found

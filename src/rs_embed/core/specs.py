@@ -327,7 +327,9 @@ class ModelInputSpec:
     accepts: tuple[str, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
-        if not self.accepts:
+        names = (self.accepts,) if isinstance(self.accepts, str) else tuple(self.accepts)
+        if not names:
+            object.__setattr__(self, "accepts", ())
             return
         own = product_for_collection(self.collection)
         if own is None:
@@ -335,8 +337,7 @@ class ModelInputSpec:
                 f"ModelInputSpec.accepts needs a registered product, but collection "
                 f"{self.collection!r} is not one."
             )
-        names = (self.accepts,) if isinstance(self.accepts, str) else tuple(self.accepts)
-        accepts = tuple(get_product(name).id for name in names)
+        accepts = tuple(dict.fromkeys(get_product(name).id for name in names))
         other = [a for a in accepts if PRODUCTS[a].family != own.family]
         if other:
             raise SpecError(

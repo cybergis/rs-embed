@@ -129,7 +129,7 @@ report = list_models_for_data(data)
 [r["model"] for r in report if r["compatible"]]
 ```
 
-Runs the same matching against every catalog model without loading weights. Each entry has `model`, `compatible`, `match` (`"exact"`, `"accepted"` or `"incompatible"`, see [Products](#products)), `warning` (set for an accepted substitute), `bands_used`, and `reason` (why the model is incompatible).
+Runs the same matching against every catalog model without loading weights. Each entry has `model`, `compatible` (every check passes), `match` (how the declared product matches the model's, `"exact"`, `"accepted"` or `"incompatible"`, see [Products](#products), whether or not the other checks pass), `warning` (set for an accepted substitute), `bands_used`, and `reason` (why the model is incompatible).
 
 ---
 

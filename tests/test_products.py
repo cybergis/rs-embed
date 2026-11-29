@@ -87,6 +87,9 @@ def test_classify_product_match_tiers():
     assert classify_product_match(_L2A, "s2_l1c", accepts=("s2",)) == "accepted"
     assert classify_product_match(_L2A, l1c) == "incompatible"
     assert classify_product_match("s1", _L2A, accepts=("s2_l1c",)) == "incompatible"
+    assert classify_product_match(_L2A, l1c, accepts=(_L2A,)) == "accepted"
+    with pytest.raises(SpecError, match="Unknown product"):
+        classify_product_match(_L2A, l1c, accepts=("LANDSAT/X",))
     # Unregistered collections are compared as collection ids.
     assert classify_product_match("landsat/x", "LANDSAT/X") == "exact"
     assert classify_product_match("LANDSAT/X", _L2A) == "incompatible"
@@ -94,7 +97,8 @@ def test_classify_product_match_tiers():
 
 def test_input_spec_accepts_registered_products_of_its_family():
     spec = ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts=("s2", "sentinel-2"))
-    assert spec.accepts == ("s2_l2a", "s2_l2a")
+    assert spec.accepts == ("s2_l2a",)
+    assert hash(ModelInputSpec(collection=_L2A, bands=("B2",), accepts=[])) is not None
     assert ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts="s2").accepts == ("s2_l2a",)
     with pytest.raises(SpecError, match="not in the s2 family"):
         ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts=("s1_grd",))

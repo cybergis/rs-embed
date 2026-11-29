@@ -14,6 +14,7 @@ from ..core.products import (
 from ..core.registry import get_embedder_cls
 from ..core.specs import FetchSpec, SensorSpec
 from ..providers.fetch import fetched_collection, s1_collection_id
+from ..providers.gee_utils import resolve_band_aliases
 
 
 def _probe_model_desc(model_id: str) -> dict:
@@ -107,6 +108,14 @@ def apply_fetch_to_sensor(sensor: SensorSpec, fetch: FetchSpec | None) -> Sensor
                 )
             )
         updates["collection"] = collection_for_product(target.id)
+        if target.canonical_bands:
+            bands = resolve_band_aliases(updates["collection"], tuple(sensor.bands))
+            missing = [b for b in bands if b not in target.canonical_bands]
+            if missing:
+                raise ModelError(
+                    f"fetch=FetchSpec(product={fetch.product!r}) keeps the model's bands, "
+                    f"but {target.id} has no band(s) {missing}."
+                )
         if target.family == "s1":
             # The provider picks the S1 collection from use_float_linear.
             updates["use_float_linear"] = updates["collection"] == s1_collection_id(True)
@@ -149,7 +158,9 @@ def _warn_on_product_shift(model_id: str, sensor: SensorSpec, modality: str | No
     default = default_sensor_for_model(model_id, modality=modality)
     if given is None or default is None:
         return
-    native, accepts = product_policy_for_model(model_id, default)
+    _, accepts = product_policy_for_model(model_id, default)
+    native_product = product_for_collection(fetched_collection(default))
+    native = native_product.id if native_product is not None else None
     if native is None or given.id == native:
         return
     if given.id in accepts:
@@ -159,7 +170,7 @@ def _warn_on_product_shift(model_id: str, sensor: SensorSpec, modality: str | No
     warnings.warn(
         f"Model '{model_id}' takes {native} input, but this request fetches {given.id}, {detail}",
         ProductShiftWarning,
-        stacklevel=3,
+        stacklevel=2,
     )
 
 

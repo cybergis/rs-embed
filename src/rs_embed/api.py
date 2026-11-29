@@ -516,7 +516,7 @@ def _prepare_user_data_inputs(
             data.temporal.validate()
         idx, provenance, warning = _check_user_data_for_model(model_n, data, sensor_eff, spatial)
         if warning is not None:
-            warnings.warn(warning, ProductShiftWarning, stacklevel=4)
+            warnings.warn(warning, ProductShiftWarning, stacklevel=2)
         _warn_on_suspicious_value_range(data)
         # select_prefetched_channels casts to float32 and returns the input
         # object unchanged for an identity selection, so no redundant copy.
@@ -728,9 +728,13 @@ def get_embeddings_batch_from_data(
     if len(out) != len(datas):
         raise ModelError("Internal error: temporal-grouped dispatch lost items.")
     for emb, item in zip(out, metas, strict=True):
-        # The pixels came from the declaration, not from the model's sensor.
-        emb.meta["source"] = item["collection"]
-        emb.meta["product"] = item["product"]
+        # The pixels came from the declaration, not from the model's sensor;
+        # a grid DataArray carries its own copy of the meta.
+        declared = {"source": item["collection"], "product": item["product"]}
+        emb.meta.update(declared)
+        attrs = getattr(emb.data, "attrs", None)
+        if isinstance(attrs, dict):
+            attrs.update(declared)
     return out
 
 
@@ -750,9 +754,10 @@ def list_models_for_data(data: UserData) -> list[dict[str, Any]]:
     -------
     list[dict[str, Any]]
         One entry per catalog model, sorted by name, with keys ``model``
-        (str), ``compatible`` (bool), ``match`` (``"exact"`` when the model
-        takes the declared product, ``"accepted"`` when it takes it as a
-        substitute, ``"incompatible"`` otherwise), ``warning`` (what an
+        (str), ``compatible`` (bool: every check passes), ``match`` (how the
+        declared product matches the model's, whatever the other checks say:
+        ``"exact"`` when the model takes it, ``"accepted"`` when it takes it as
+        a substitute, ``"incompatible"`` otherwise), ``warning`` (what an
         accepted substitute means, or ``None``), ``bands_used`` (the model's
         band order, or ``None``), and ``reason`` (why the model is
         incompatible, or ``None``).
@@ -775,14 +780,20 @@ def list_models_for_data(data: UserData) -> list[dict[str, Any]]:
         }
         try:
             sensor = _resolve_user_data_sensor(model_id, modality=None)
-            _, provenance, warning = _check_user_data_for_model(
+        except ModelError as exc:
+            entry["reason"] = str(exc)
+            report.append(entry)
+            continue
+        _, accepts = _product_policy_for_model(model_id, sensor)
+        entry["match"] = _user_data_product_match(data, sensor, accepts=accepts)
+        try:
+            _, _, warning = _check_user_data_for_model(
                 model_id, data, sensor, _resolve_user_data_spatial(data)
             )
         except (ModelError, SpecError) as exc:
             entry["reason"] = str(exc)
         else:
             entry["compatible"] = True
-            entry["match"] = provenance["product_match"]
             entry["warning"] = warning
             entry["bands_used"] = list(sensor.bands)
         report.append(entry)

@@ -439,11 +439,33 @@ def test_cli_main_export_npz_product_becomes_a_fetch_override(monkeypatch, capsy
     monkeypatch.setattr(cli, "export_batch", lambda **kw: captured.update(kw) or {"ok": True})
     args = ["export-npz", "--models", "galileo", "--out", "/tmp/out.npz"]
     args += ["--bbox", "0", "0", "1", "1", "--product", "s2_l1c"]
-    cli.main(args)
+    cli.main(args + ["--scale-m", "20"])
     assert captured["sensor"] is None
-    assert captured["fetch"].product == "s2_l1c"
-    with pytest.raises(SystemExit, match="--product or --collection"):
-        cli.main(args + ["--collection", "COPERNICUS/S2_HARMONIZED", "--bands", "B2"])
+    assert (captured["fetch"].product, captured["fetch"].scale_m) == ("s2_l1c", 20)
+    assert captured["fetch"].cloudy_pct is None  # the model's own
+    for extra in (["--collection", "COPERNICUS/S2_HARMONIZED"], ["--bands", "B2"]):
+        with pytest.raises(SystemExit, match="do not combine it with --collection or --bands"):
+            cli.main(args + extra)
+
+
+def test_cli_main_export_npz_product_refuses_models_of_another_family():
+    args = ["export-npz", "--models", "galileo,tessera,satvision", "--out", "/tmp/out.npz"]
+    with pytest.raises(SystemExit, match="tessera, satvision do not"):
+        cli.main(args + ["--bbox", "0", "0", "1", "1", "--product", "s2_l1c"])
+    with pytest.raises(SystemExit, match="Unknown product"):
+        cli.main(args + ["--bbox", "0", "0", "1", "1", "--product", "s2_l3"])
+
+
+def test_cli_main_export_npz_collection_keeps_its_fetch_defaults(monkeypatch, capsys):
+    captured = {}
+    monkeypatch.setattr(cli, "export_batch", lambda **kw: captured.update(kw) or {"ok": True})
+    cli.main(
+        ["export-npz", "--models", "galileo", "--out", "/tmp/out.npz", "--bbox", "0", "0", "1", "1"]
+        + ["--collection", "COPERNICUS/S2_HARMONIZED", "--bands", "B2"]
+    )
+    s = captured["sensor"]
+    assert (s.scale_m, s.cloudy_pct, s.fill_value, s.composite) == (10, 30, 0.0, "median")
+    assert captured["fetch"] is None
 
 
 def test_cli_main_export_npz_value_range_rejected():

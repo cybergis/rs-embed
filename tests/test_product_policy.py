@@ -109,6 +109,13 @@ def test_fetch_product_of_another_family_or_collection_is_refused():
         resolve_sensor_for_model("galileo", sensor=None, fetch=FetchSpec(product="s2_l3"))
 
 
+def test_fetch_product_refuses_bands_the_product_lacks():
+    l1c = SensorSpec(collection=_L1C, bands=("B2", "B10"))
+    with pytest.raises(ModelError, match=r"s2_l2a has no band\(s\) \['B10'\]"):
+        apply_fetch_to_sensor(l1c, FetchSpec(product="s2_l2a"))
+    assert apply_fetch_to_sensor(l1c, FetchSpec(product="s2_l1c")).bands == ("B2", "B10")
+
+
 def test_fetch_product_picks_the_s1_float_or_db_collection():
     s1 = SensorSpec(
         collection=collection_for_product("s1_grd_float"), bands=("VV", "VH"), modality="s1"

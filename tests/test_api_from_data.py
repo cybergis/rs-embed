@@ -6,8 +6,11 @@ exercised against the real catalog, which only reads static describe()
 metadata.
 """
 
+import warnings
+
 import numpy as np
 import pytest
+import xarray as xr
 
 from rs_embed import (
     UserData,
@@ -78,6 +81,17 @@ class _MockL1CFromDataEmbedder(_MockFromDataEmbedder):
 
     def describe(self):
         return {**super().describe(), "inputs": self.input_spec.describe_inputs()}
+
+
+class _MockL1CGridFromDataEmbedder(_MockL1CFromDataEmbedder):
+    """Returns a grid DataArray whose attrs copy the meta, as embedders do."""
+
+    model_name = "mock_from_data_l1c_grid"
+
+    def get_embedding(self, **kwargs):
+        meta = {"model": self.model_name, "source": self.input_spec.collection, "product": "s2_l1c"}
+        grid = xr.DataArray(np.zeros((2, 2, 2), dtype=np.float32), dims=("d", "y", "x"), attrs=meta)
+        return Embedding(data=grid, meta=dict(meta))
 
 
 class _MockPrecomputedFromDataEmbedder(EmbedderBase):
@@ -154,6 +168,7 @@ def register_mocks():
     registry.register("mock_from_data_tiled")(_MockTiledFromDataEmbedder)
     registry.register("mock_from_data_flex")(_MockFlexTiledEmbedder)
     registry.register("mock_from_data_l1c")(_MockL1CFromDataEmbedder)
+    registry.register("mock_from_data_l1c_grid")(_MockL1CGridFromDataEmbedder)
     _MockChunkTrackingEmbedder.seen_chunk_sizes = []
     _MockTiledFromDataEmbedder.seen_input_shapes = []
     _MockTiledFromDataEmbedder.from_inputs_calls = 0
@@ -260,6 +275,23 @@ def test_accepted_product_warns_and_records_the_data_product():
     assert (emb.meta["source"], emb.meta["product"]) == (S2, "s2_l2a")
     x = _MockL1CFromDataEmbedder.last_input
     assert [float(x[i, 0, 0]) for i in range(3)] == [3000.0, 2000.0, 1000.0]
+
+
+def test_accepted_product_warning_points_into_rs_embed():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        get_embeddings_batch_from_data("mock_from_data_l1c", [_twelve_band_userdata()])
+    shift = [w for w in caught if issubclass(w.category, ProductShiftWarning)]
+    assert shift and shift[0].filename.endswith("rs_embed/api.py")
+
+
+def test_grid_attrs_record_the_declared_product():
+    with pytest.warns(ProductShiftWarning):
+        emb = get_embedding_from_data(
+            "mock_from_data_l1c_grid", _twelve_band_userdata(), output=OutputSpec.grid()
+        )
+    for record in (emb.meta, emb.data.attrs):
+        assert (record["source"], record["product"]) == (S2, "s2_l2a")
 
 
 def test_product_neither_own_nor_accepted_refuses_naming_both():
@@ -478,6 +510,8 @@ def test_list_models_for_data_reports_undeclared_bands_per_model():
     by_model = {r["model"]: r for r in list_models_for_data(data)}
     assert not by_model["galileo"]["compatible"]
     assert "Declare bands explicitly" in by_model["galileo"]["reason"]
+    # The product itself is galileo's own; only the bands are wrong.
+    assert by_model["galileo"]["match"] == "exact"
 
 
 def test_list_models_for_data_without_spatial_flags_georef_models():

@@ -16,8 +16,11 @@ import json
 import sys
 
 from .api import export_batch, inspect_gee_patch
+from .core.errors import SpecError
+from .core.products import get_product, product_for_collection
 from .core.specs import BBox, FetchSpec, OutputSpec, PointBuffer, SensorSpec, TemporalSpec
 from .core.types import ExportConfig, ExportTarget
+from .tools.model_defaults import default_sensor_for_model
 
 
 def _parse_bands(s: str) -> tuple[str, ...]:
@@ -88,6 +91,25 @@ def _parse_temporal(args) -> TemporalSpec | None:
     if getattr(args, "range", None) is not None:
         return TemporalSpec.range(args.range[0], args.range[1])
     return None
+
+
+def _require_product_family(models: list[str], product: str) -> None:
+    """Refuse --product when a model takes no product of its family."""
+    try:
+        family = get_product(product).family
+    except SpecError as exc:
+        raise SystemExit(str(exc)) from None
+    others = []
+    for model in models:
+        sensor = default_sensor_for_model(model)
+        current = product_for_collection(sensor.collection) if sensor is not None else None
+        if current is None or current.family != family:
+            others.append(model)
+    if others:
+        raise SystemExit(
+            f"--product {product} applies only to models that take a {family} product; "
+            f"{', '.join(others)} do not. Export them separately."
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -178,16 +200,18 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument(
         "--product",
         default=None,
-        help="Fetch this product (e.g. s2_l2a, s2_l1c) instead of each model's own, "
-        "keeping the model's bands",
+        help="Fetch this product (e.g. s2_l2a, s2_l1c) for every model instead of its own, "
+        "keeping each model's bands; all models must take a product of the same family",
     )
-    ex.add_argument("--scale-m", type=int, default=10, help="Override pixel scale (meters)")
-    ex.add_argument("--cloudy-pct", type=int, default=30, help="Override cloud filter percentage")
-    ex.add_argument("--fill-value", type=float, default=0.0, help="Override fill value")
+    # The fetch flags below apply with --collection (defaults 10 / 30 / 0.0 /
+    # median) or with --product (defaults: each model's own).
+    ex.add_argument("--scale-m", type=int, default=None, help="Override pixel scale (meters)")
+    ex.add_argument("--cloudy-pct", type=int, default=None, help="Override cloud filter percentage")
+    ex.add_argument("--fill-value", type=float, default=None, help="Override fill value")
     ex.add_argument(
         "--composite",
         choices=["median", "mosaic"],
-        default="median",
+        default=None,
         help="Override composite",
     )
 
@@ -273,19 +297,29 @@ def main(argv: list[str] | None = None) -> None:
         sensor_override = None
         fetch_override = None
         if args.product is not None:
-            if args.collection is not None:
-                raise SystemExit("Use --product or --collection for export-npz, not both.")
-            fetch_override = FetchSpec(product=args.product)
+            if args.collection is not None or args.bands is not None:
+                raise SystemExit(
+                    "--product keeps each model's collection family and bands; "
+                    "do not combine it with --collection or --bands."
+                )
+            _require_product_family(args.models, args.product)
+            fetch_override = FetchSpec(
+                product=args.product,
+                scale_m=args.scale_m,
+                cloudy_pct=args.cloudy_pct,
+                fill_value=args.fill_value,
+                composite=args.composite,
+            )
         if args.collection is not None:
             if args.bands is None:
                 raise SystemExit("--bands is required when --collection is provided for export-npz")
             sensor_override = SensorSpec(
                 collection=args.collection,
                 bands=args.bands,
-                scale_m=args.scale_m,
-                cloudy_pct=args.cloudy_pct,
-                fill_value=args.fill_value,
-                composite=args.composite,
+                scale_m=10 if args.scale_m is None else args.scale_m,
+                cloudy_pct=30 if args.cloudy_pct is None else args.cloudy_pct,
+                fill_value=0.0 if args.fill_value is None else args.fill_value,
+                composite=args.composite or "median",
                 check_input=True,
                 check_raise=False,
             )
