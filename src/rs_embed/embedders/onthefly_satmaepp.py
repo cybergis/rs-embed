@@ -40,7 +40,9 @@ from .onthefly_satmaepp_s2 import (
 )
 from .shared import (
     build_token_embedding,
+    fetch_s2_rgb_u8_from_provider,
     resolve_pretrained_source_cache_first,
+    s2_dn_to_rgb_u8,
     snapshot_download_cache_first,
 )
 
@@ -50,26 +52,6 @@ def ensure_torch() -> None:
         import torch  # noqa: F401
     except Exception as e:
         raise ModelError("This embedder requires torch installed.") from e
-
-
-def fetch_s2_rgb_u8_from_provider(provider, *, spatial, temporal, sensor, out_size):
-    from ..providers.fetch import fetch_s2_rgb_chw
-
-    s2_chw = fetch_s2_rgb_chw(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        scale_m=sensor.scale_m,
-        cloudy_pct=sensor.cloudy_pct,
-        composite=sensor.composite,
-    )
-    rgb_u8 = (np.clip(s2_chw / 10000.0, 0.0, 1.0).transpose(1, 2, 0) * 255.0).astype(np.uint8)
-    if out_size is None:
-        return rgb_u8
-    from PIL import Image
-
-    im = Image.fromarray(rgb_u8, mode="RGB")
-    return np.array(im.resize((out_size, out_size), resample=Image.BICUBIC), dtype=np.uint8)
 
 
 _SATMAEPP_RGB_MEAN = (0.4182007312774658, 0.4214799106121063, 0.3991275727748871)
@@ -534,8 +516,7 @@ class SatMAEPPEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("satmaepp_rgb expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self.input_spec.to_sensor_spec()
+        sensor = self.resolve_input_sensor(sensor)
 
         model_id = os.environ.get("RS_EMBED_SATMAEPP_ID", self.DEFAULT_MODEL_ID)
         image_size = int(os.environ.get("RS_EMBED_SATMAEPP_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -562,8 +543,7 @@ class SatMAEPPEmbedder(EmbedderBase):
                         shape=getattr(input_chw, "shape", None),
                     )
                 )
-            s2_chw = np.clip(input_chw.astype(np.float32) / 10000.0, 0.0, 1.0)
-            rgb_u8 = (s2_chw.transpose(1, 2, 0) * 255.0).astype(np.uint8)
+            rgb_u8 = s2_dn_to_rgb_u8(input_chw)
 
         model, wmeta = _load_satmaepp(model_id=model_id, device=device)
         dev = wmeta.get("device", device)
@@ -622,8 +602,7 @@ class SatMAEPPEmbedder(EmbedderBase):
         if not spatials:
             return []
 
-        if sensor is None:
-            sensor = self.input_spec.to_sensor_spec()
+        sensor = self.resolve_input_sensor(sensor)
 
         model_id = os.environ.get("RS_EMBED_SATMAEPP_ID", self.DEFAULT_MODEL_ID)
         image_size = int(os.environ.get("RS_EMBED_SATMAEPP_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -723,8 +702,7 @@ class SatMAEPPEmbedder(EmbedderBase):
         if not spatials:
             return []
 
-        if sensor is None:
-            sensor = self.input_spec.to_sensor_spec()
+        sensor = self.resolve_input_sensor(sensor)
 
         model_id = os.environ.get("RS_EMBED_SATMAEPP_ID", self.DEFAULT_MODEL_ID)
         image_size = int(os.environ.get("RS_EMBED_SATMAEPP_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -737,8 +715,7 @@ class SatMAEPPEmbedder(EmbedderBase):
                     "input_chw must be CHW with 3 bands for satmaepp_rgb, got "
                     f"{getattr(input_chw, 'shape', None)} at index={i}"
                 )
-            s2_chw = np.clip(input_chw.astype(np.float32) / 10000.0, 0.0, 1.0)
-            rgb_u8 = (s2_chw.transpose(1, 2, 0) * 255.0).astype(np.uint8)
+            rgb_u8 = s2_dn_to_rgb_u8(input_chw)
             rgb_u8_all.append(rgb_u8)
 
         model, wmeta = _load_satmaepp(model_id=model_id, device=device)

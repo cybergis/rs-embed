@@ -36,7 +36,9 @@ from .base import EmbedderBase
 from .meta import base_meta, temporal_to_range
 from .shared import (
     build_token_embedding,
+    fetch_s2_rgb_u8_from_provider,
     resolve_pretrained_source_cache_first,
+    s2_dn_to_rgb_u8,
 )
 
 
@@ -45,26 +47,6 @@ def ensure_torch() -> None:
         import torch  # noqa: F401
     except Exception as e:
         raise ModelError("This embedder requires torch installed.") from e
-
-
-def fetch_s2_rgb_u8_from_provider(provider, *, spatial, temporal, sensor, out_size):
-    from ..providers.fetch import fetch_s2_rgb_chw
-
-    s2_chw = fetch_s2_rgb_chw(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        scale_m=sensor.scale_m,
-        cloudy_pct=sensor.cloudy_pct,
-        composite=sensor.composite,
-    )
-    rgb_u8 = (np.clip(s2_chw / 10000.0, 0.0, 1.0).transpose(1, 2, 0) * 255.0).astype(np.uint8)
-    if out_size is None:
-        return rgb_u8
-    from PIL import Image
-
-    im = Image.fromarray(rgb_u8, mode="RGB")
-    return np.array(im.resize((out_size, out_size), resample=Image.BICUBIC), dtype=np.uint8)
 
 
 def build_scalemae_embedding(out, *, geo_roi, output, meta):
@@ -564,8 +546,7 @@ class ScaleMAERGBEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("scalemae_rgb expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self.input_spec.to_sensor_spec()
+        sensor = self.resolve_input_sensor(sensor)
 
         model_id = os.environ.get("RS_EMBED_SCALEMAE_ID", self.DEFAULT_MODEL_ID)
         image_size = int(os.environ.get("RS_EMBED_SCALEMAE_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -592,8 +573,7 @@ class ScaleMAERGBEmbedder(EmbedderBase):
                         shape=getattr(input_chw, "shape", None),
                     )
                 )
-            s2_chw = np.clip(input_chw.astype(np.float32) / 10000.0, 0.0, 1.0)
-            rgb_u8 = (s2_chw.transpose(1, 2, 0) * 255.0).astype(np.uint8)
+            rgb_u8 = s2_dn_to_rgb_u8(input_chw)
         input_res_m = _scalemae_effective_input_res_m(
             rgb_u8,
             image_size=image_size,
@@ -642,8 +622,7 @@ class ScaleMAERGBEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("scalemae_rgb expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self.input_spec.to_sensor_spec()
+        sensor = self.resolve_input_sensor(sensor)
 
         model_id = os.environ.get("RS_EMBED_SCALEMAE_ID", self.DEFAULT_MODEL_ID)
         image_size = int(os.environ.get("RS_EMBED_SCALEMAE_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -762,8 +741,7 @@ class ScaleMAERGBEmbedder(EmbedderBase):
         if not spatials:
             return []
 
-        if sensor is None:
-            sensor = self.input_spec.to_sensor_spec()
+        sensor = self.resolve_input_sensor(sensor)
 
         model_id = os.environ.get("RS_EMBED_SCALEMAE_ID", self.DEFAULT_MODEL_ID)
         image_size = int(os.environ.get("RS_EMBED_SCALEMAE_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -780,8 +758,7 @@ class ScaleMAERGBEmbedder(EmbedderBase):
                     "input_chw must be CHW with 3 bands for scalemae_rgb, got "
                     f"{getattr(input_chw, 'shape', None)} at index={i}"
                 )
-            s2_chw = np.clip(input_chw.astype(np.float32) / 10000.0, 0.0, 1.0)
-            rgb_u8 = (s2_chw.transpose(1, 2, 0) * 255.0).astype(np.uint8)
+            rgb_u8 = s2_dn_to_rgb_u8(input_chw)
             rgb_u8_all.append(rgb_u8)
             input_res_all.append(
                 _scalemae_effective_input_res_m(

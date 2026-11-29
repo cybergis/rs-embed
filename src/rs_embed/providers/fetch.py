@@ -138,30 +138,22 @@ def fetch_collection_patch_all_bands_chw(
         raise ModelError(str(exc)) from exc
 
 
-def fetch_s2_rgb_chw(
-    provider: ProviderBase,
-    *,
-    spatial: SpatialSpec,
-    temporal: TemporalSpec,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-) -> np.ndarray:
-    """Fetch Sentinel-2 RGB (B4/B3/B2) as float32 CHW in raw DN [0, 10000].
+def sensor_fetch_kwargs(sensor: SensorSpec) -> dict[str, Any]:
+    """The fetch parameters of a resolved ``SensorSpec`` as keyword arguments.
 
-    Normalization to model input range is the caller's responsibility.
+    Pass ``**sensor_fetch_kwargs(sensor)`` to :func:`fetch_collection_patch_chw`
+    or :func:`fetch_multiframe_patch_raw_tchw` so the collection and bands come
+    from the sensor, never from a literal: the direct, batch and prefetch paths
+    of an embedder then fetch the same data.
     """
-    return fetch_collection_patch_chw(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=("B4", "B3", "B2"),
-        scale_m=int(scale_m),
-        cloudy_pct=int(cloudy_pct),
-        composite=str(composite),
-        fill_value=0.0,
-    )
+    return {
+        "collection": sensor.collection,
+        "bands": tuple(sensor.bands),
+        "scale_m": sensor.scale_m,
+        "cloudy_pct": sensor.cloudy_pct,
+        "composite": sensor.composite,
+        "fill_value": sensor.fill_value,
+    }
 
 
 def _require_s1_support(provider: ProviderBase, method: str) -> None:

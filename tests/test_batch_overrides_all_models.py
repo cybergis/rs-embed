@@ -959,17 +959,21 @@ def test_remoteclip_model_id_precedence(monkeypatch):
     )
 
     monkeypatch.delenv("RS_EMBED_REMOTECLIP_ID", raising=False)
-    assert _resolve_remoteclip_model_id(None, None) == _DEFAULT_REMOTECLIP_ID
+    assert _resolve_remoteclip_model_id(None) == _DEFAULT_REMOTECLIP_ID
 
     monkeypatch.setenv("RS_EMBED_REMOTECLIP_ID", "org/env-ckpt")
-    assert _resolve_remoteclip_model_id(None, None) == "org/env-ckpt"
-
-    # Legacy sensor.collection='hf:...' wins over env.
-    sensor = SensorSpec(collection="hf:org/legacy-ckpt", bands=())
-    assert _resolve_remoteclip_model_id(None, sensor) == "org/legacy-ckpt"
+    assert _resolve_remoteclip_model_id(None) == "org/env-ckpt"
 
     # model_config wins over everything.
-    assert _resolve_remoteclip_model_id({"model_id": "org/mc-ckpt"}, sensor) == "org/mc-ckpt"
+    assert _resolve_remoteclip_model_id({"model_id": "org/mc-ckpt"}) == "org/mc-ckpt"
+
+
+def test_remoteclip_refuses_legacy_hf_collection():
+    # sensor.collection names the imagery to fetch; the old 'hf:<id>' checkpoint
+    # overload would reach the provider as a collection, so it is refused with a hint.
+    sensor = SensorSpec(collection="hf:org/legacy-ckpt", bands=("B4", "B3", "B2"))
+    with pytest.raises(ModelError, match=r"model_config=\{'model_id': 'org/legacy-ckpt'\}"):
+        RemoteCLIPS2RGBEmbedder().resolve_input_sensor(sensor)
 
 
 def test_terrafm_cache_dir_precedence(monkeypatch):

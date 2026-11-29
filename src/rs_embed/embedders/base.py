@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 
 from ..core.embedding import Embedding
+from ..core.errors import ModelError
 from ..core.specs import ModelInputSpec, OutputSpec, SensorSpec, SpatialSpec, TemporalSpec
 from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
@@ -94,6 +95,26 @@ class EmbedderBase:
         """
         return self.input_spec is not None or type(self).fetch_input is not EmbedderBase.fetch_input
 
+    def resolve_input_sensor(self, sensor: SensorSpec | None) -> SensorSpec:
+        """Return the sensor that every fetch path of this embedder uses.
+
+        A given ``sensor`` (the API resolves user overrides into it) is used
+        as is. Without one, the model's default applies: ``_default_sensor()``
+        when the embedder defines it, else ``input_spec.to_sensor_spec()``.
+        Fetch helpers take the collection and bands from this sensor, so the
+        direct, batch and prefetch paths fetch the same data.
+        """
+        if sensor is not None:
+            return sensor
+        default_sensor = getattr(self, "_default_sensor", None)
+        if callable(default_sensor):
+            return default_sensor()
+        if self.input_spec is None:
+            raise ModelError(
+                f"{type(self).__name__} has no input_spec to derive a default sensor from."
+            )
+        return self.input_spec.to_sensor_spec()
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -156,11 +177,12 @@ class EmbedderBase:
 
         # API-side prefetch must honor the resolved SensorSpec so tile/auto
         # input prep uses the same fetch overrides as the direct embedder path.
-        fetch_sensor = sensor or spec.to_sensor_spec()
+        fetch_sensor = self.resolve_input_sensor(sensor)
 
         from ..providers.fetch import (
             fetch_collection_patch_chw,
             fetch_multiframe_patch_raw_tchw,
+            sensor_fetch_kwargs,
         )
         from ..tools.shape import roi_fetch_meta
         from .meta import temporal_to_range
@@ -178,25 +200,15 @@ class EmbedderBase:
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                bands=fetch_sensor.bands,
                 n_frames=spec.n_frames or 8,
-                collection=fetch_sensor.collection,
-                scale_m=fetch_sensor.scale_m,
-                cloudy_pct=fetch_sensor.cloudy_pct,
-                composite=fetch_sensor.composite,
-                fill_value=fetch_sensor.fill_value,
+                **sensor_fetch_kwargs(fetch_sensor),
             )
         else:
             raw = fetch_collection_patch_chw(
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                collection=fetch_sensor.collection,
-                bands=fetch_sensor.bands,
-                scale_m=fetch_sensor.scale_m,
-                cloudy_pct=fetch_sensor.cloudy_pct,
-                composite=fetch_sensor.composite,
-                fill_value=fetch_sensor.fill_value,
+                **sensor_fetch_kwargs(fetch_sensor),
             )
 
         return FetchResult(data=raw, meta=roi_fetch_meta(geo_roi) or {})

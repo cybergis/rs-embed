@@ -16,7 +16,7 @@
     In `rs-embed`, its most important characteristics are:
 
     - RGB-only (`B4,B3,B2`) with a fixed `224×224` preprocessing path: see [Input Contract](#input-contract)
-    - checkpoint override goes through `sensor.collection="hf:<repo>"` rather than an environment variable: see [Environment Variables / Tuning Knobs](#environment-variables-tuning-knobs)
+    - checkpoint override goes through `model_config={"model_id": ...}` or `RS_EMBED_REMOTECLIP_ID`: see [Environment Variables / Tuning Knobs](#environment-variables-tuning-knobs)
     - `pooled` is the **projected CLIP image embedding** (`encode_image`, e.g. 512-d for the default ViT-B/32), identical across single / batch / tiled calls — not a token mean: see [Output Semantics](#output-semantics)
 
 ---
@@ -33,8 +33,8 @@
 | `input_chw`           | `CHW`, `C=3` in `(B4,B3,B2)` order                                                     |
 | Side inputs           | none                                                                                   |
 
-!!! note "Checkpoint override via `sensor.collection`"
-    Use `sensor.collection="hf:<repo_or_path>"` (e.g. `hf:MVRL/remote-clip-vit-base-patch32`) to swap in a different RemoteCLIP checkpoint — the `hf:` prefix is how this adapter distinguishes checkpoint overrides from regular provider collections.
+!!! note "Checkpoint override"
+    Pass `model_config={"model_id": "<repo_or_path>"}` (e.g. `MVRL/remote-clip-vit-base-patch32`) or set `RS_EMBED_REMOTECLIP_ID` to swap in a different RemoteCLIP checkpoint. `sensor.collection` always names the imagery to fetch; the former `sensor.collection="hf:<id>"` override was removed and now raises a `ModelError`.
 
 ---
 
@@ -85,12 +85,13 @@ flowchart LR
 
 | Env var                                                  | Default            | Effect                                                   |
 | -------------------------------------------------------- | ------------------ | -------------------------------------------------------- |
+| `RS_EMBED_REMOTECLIP_ID`                                 | unset              | Checkpoint id (HF repo or local path); `model_config["model_id"]` takes precedence |
 | `RS_EMBED_REMOTECLIP_FETCH_WORKERS`                      | `8`                | Provider prefetch worker count for batch APIs            |
 | `RS_EMBED_REMOTECLIP_BATCH_SIZE`                         | CPU:`8`, CUDA:`64` | Inference batch size for batch APIs                      |
 | `HUGGINGFACE_HUB_CACHE` / `HF_HOME` / `HUGGINGFACE_HOME` | unset              | Controls HF cache path used for model snapshot downloads |
 
 !!! info "Checkpoint override"
-    Set `sensor.collection="hf:<repo_or_local_path>"` (not env-based in this adapter).
+    Precedence: `model_config["model_id"]` > `RS_EMBED_REMOTECLIP_ID` > the default checkpoint.
 
 ---
 
@@ -118,22 +119,16 @@ emb = get_embedding(
 )
 ```
 
-### Custom checkpoint via `sensor.collection="hf:..."`
+### Custom checkpoint via `model_config`
 
 ```python
-from rs_embed import get_embedding, PointBuffer, TemporalSpec, OutputSpec, SensorSpec
+from rs_embed import get_embedding, PointBuffer, TemporalSpec, OutputSpec
 
 emb = get_embedding(
     "remoteclip",
     spatial=PointBuffer(lon=121.5, lat=31.2, buffer_m=2048),
     temporal=TemporalSpec.range("2022-06-01", "2022-09-01"),
-    sensor=SensorSpec(
-        collection="hf:MVRL/remote-clip-vit-base-patch32",
-        bands=("B4", "B3", "B2"),
-        scale_m=10,
-        cloudy_pct=30,
-        composite="median",
-    ),
+    model_config={"model_id": "MVRL/remote-clip-vit-base-patch32"},
     output=OutputSpec.grid(),
     backend="auto",
 )
