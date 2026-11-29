@@ -1240,6 +1240,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Preprocessing Pipeline">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#normalization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Normalization
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2369,6 +2386,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Preprocessing Pipeline">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#normalization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Normalization
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2600,6 +2634,39 @@
 <p class="admonition-title">Important constraint</p>
 <p>The resize target (<code>RS_EMBED_ANYSAT_IMG</code>, default <code>24</code>) must be divisible by <code>patch_size</code>; otherwise the call raises a <code>ModelError</code>.</p>
 </div>
+<h3 id="normalization">Normalization<a class="headerlink" href="#normalization" title="Permanent link">&para;</a></h3>
+<p>AnySat standardizes every dataset, in pretraining and downstream alike, with fixed per-band mean/std computed once on that dataset's raw DN (upstream <code>compute_norm_vals</code>), not per sample. <code>rs-embed</code> feeds it global GEE S2 L2A composites, so by default it uses fixed global L2A statistics. Pick another mode with <code>RS_EMBED_ANYSAT_NORM</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>global_l2a_stats</code> (default)</td>
+<td><code>(DN − mean) / std</code> per band, with Clay v1.5's published global S2 L2A statistics</td>
+</tr>
+<tr>
+<td><code>treesatai_stats</code></td>
+<td><code>(DN − mean) / std</code> per band, with the TreeSatAI-TS statistics upstream publishes (German forests, 2020, cloudy scenes included)</td>
+</tr>
+<tr>
+<td><code>per_tile_zscore</code></td>
+<td>z-score per band over each tile's own pixels and frames (the previous default); it removes brightness and spectral differences between tiles</td>
+</tr>
+<tr>
+<td><code>unit_scale</code></td>
+<td><code>clip(DN / 10000, 0, 1)</code></td>
+</tr>
+<tr>
+<td><code>none</code></td>
+<td>raw DN</td>
+</tr>
+</tbody>
+</table>
+<p>On 997 EuroSAT locations fetched as four-frame 2019 summer L2A series through rs-embed's own GEE path, kNN / linear-probe accuracy (5-fold) was 0.809 / 0.871 for <code>global_l2a_stats</code>, 0.766 / 0.851 for <code>treesatai_stats</code>, 0.679 / 0.855 for <code>unit_scale</code>, and 0.593 / 0.780 for <code>per_tile_zscore</code>.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
@@ -2643,8 +2710,8 @@
 </tr>
 <tr>
 <td><code>RS_EMBED_ANYSAT_NORM</code></td>
-<td><code>per_tile_zscore</code></td>
-<td>Series normalization mode</td>
+<td><code>global_l2a_stats</code></td>
+<td>Series normalization mode: see <a href="#normalization">Normalization</a></td>
 </tr>
 <tr>
 <td><code>RS_EMBED_ANYSAT_MODEL_SIZE</code></td>
@@ -2771,7 +2838,7 @@
 <h3 id="example-with-temporalframe-tuning-env-controlled">Example with temporal/frame tuning (env-controlled)<a class="headerlink" href="#example-with-temporalframe-tuning-env-controlled" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="c1"># Example (shell):</span>
 <span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_FRAMES</span><span class="o">=</span><span class="mi">8</span>
-<span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_NORM</span><span class="o">=</span><span class="n">per_tile_zscore</span>
+<span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_NORM</span><span class="o">=</span><span class="n">global_l2a_stats</span>
 <span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_IMG</span><span class="o">=</span><span class="mi">24</span>
 </code></pre></div>
 <hr />
