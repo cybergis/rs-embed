@@ -48,6 +48,7 @@ from .meta import build_meta, temporal_midpoint_str, temporal_to_range
 from .shared import (
     build_vit_patch_embedding,
     hf_hub_download_cache_first,
+    reject_normalized_dn,
     verify_loaded_params,
 )
 
@@ -147,13 +148,7 @@ def _normalize_clay_input_chw(
             f"{_CLAY_S2_BANDS}. Got bands={bands}."
         )
 
-    max_v = float(np.nanmax(x)) if x.size else 0.0
-    min_v = float(np.nanmin(x)) if x.size else 0.0
-    if min_v >= 0.0 and max_v <= 2.0:
-        raise ModelError(
-            f"{input_name} appears already normalized (min={min_v:.4f}, max={max_v:.4f}). "
-            "Clay expects raw Sentinel-2 SR values in approximately [0,10000]."
-        )
+    reject_normalized_dn(x, input_name=input_name, model="Clay")
 
     mean, std, waves = stats
     std = np.maximum(std, 1e-6)
@@ -965,7 +960,7 @@ class ClayEmbedder(EmbedderBase):
                     model=self.model_name,
                     kind="on_the_fly",
                     backend=backend_l,
-                    source="tensor_input" if backend_l == "tensor" else self.input_spec.collection,
+                    source="tensor_input" if backend_l == "tensor" else ss.collection,
                     sensor=sensor,
                     temporal=t,
                     image_size=_CLAY_IMAGE_SIZE,

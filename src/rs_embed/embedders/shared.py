@@ -18,6 +18,7 @@ import numpy as np
 
 from ..core.embedding import Embedding
 from ..core.errors import ModelError
+from ..core.products import get_product
 from ..core.specs import OutputSpec, SensorSpec
 from ..providers import fetch as _provider_fetch
 from ..providers.gee_utils import resolve_band_aliases
@@ -420,13 +421,33 @@ def satlas_s2_u8(raw_chw: np.ndarray, bands: list[str] | tuple[str, ...]) -> np.
             f"satlas_s2_u8 expects [C,H,W] with C={len(bands)} for bands={list(bands)}, "
             f"got {getattr(raw_chw, 'shape', None)}"
         )
+    l1c = get_product("s2_l1c")
+    names = resolve_band_aliases(l1c.collections["gee"], tuple(str(b) for b in bands))
+    unknown = [b for b in names if b not in l1c.canonical_bands]
+    if unknown:
+        raise ModelError(f"satlas_s2_u8 takes Sentinel-2 bands; got {unknown}.")
     out = np.empty_like(x)
-    for i, band in enumerate(bands):
-        if str(band) in _S2_TCI_BANDS:
+    for i, band in enumerate(names):
+        if band in _S2_TCI_BANDS:
             out[i] = s2_l1c_tci_u8(x[i])
         else:
             out[i] = np.clip(x[i] / 32.0, 0.0, 255.0)
     return out
+
+
+def reject_normalized_dn(x: np.ndarray, *, input_name: str, model: str) -> None:
+    """Refuse input that looks already scaled to ``[0,1]`` instead of raw S2 DN.
+
+    All-zero input passes: a tile or window without imagery is filled with 0
+    and carries no scale to judge.
+    """
+    max_v = float(np.nanmax(x)) if x.size else 0.0
+    min_v = float(np.nanmin(x)) if x.size else 0.0
+    if min_v >= 0.0 and 0.0 < max_v <= 2.0:
+        raise ModelError(
+            f"{input_name} appears already normalized (min={min_v:.4f}, max={max_v:.4f}). "
+            f"{model} expects raw Sentinel-2 DN in approximately [0,10000]."
+        )
 
 
 def resize_rgb_u8(rgb_u8: np.ndarray, out_size: int) -> np.ndarray:

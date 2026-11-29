@@ -132,6 +132,18 @@ def test_satlas_s2_u8_clips_tci_and_other_bands_to_8_bit():
     assert out[1].ravel().tolist() == [0.0, 100.0, 255.0]
     with pytest.raises(dofa.ModelError, match="C=2"):
         satlas_s2_u8(raw[:1], ["B2", "B11"])
+    # Aliases resolve to S2 band names; other names are refused.
+    assert satlas_s2_u8(raw, ["BLUE", "SWIR_1"]).tolist() == out.tolist()
+    with pytest.raises(dofa.ModelError, match="Sentinel-2 bands"):
+        satlas_s2_u8(raw, ["B2", "VV"])
+
+
+def test_all_zero_input_is_not_refused_as_normalized():
+    # A tile or window without imagery is filled with 0; it has no scale to judge.
+    x, _ = dofa._normalize_dofa_input_chw(
+        np.zeros((1, 2, 2), dtype=np.float32), bands=["B4"], input_name="input_chw"
+    )
+    assert x.shape == (1, 2, 2)
 
 
 def test_normalize_dofa_input_chw_rejects_already_normalized_inputs():

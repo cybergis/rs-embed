@@ -46,6 +46,7 @@ from .shared import (
     build_vit_patch_embedding,
     hf_hub_download_cache_first,
     module_vector_head,
+    reject_normalized_dn,
     satlas_s2_u8,
     verify_loaded_params,
 )
@@ -163,13 +164,7 @@ def _normalize_dofa_input_chw(
             f"{_DOFA_S2_BANDS}. Got bands={bands}."
         )
 
-    max_v = float(np.nanmax(x)) if x.size else 0.0
-    min_v = float(np.nanmin(x)) if x.size else 0.0
-    if min_v >= 0.0 and max_v <= 2.0:
-        raise ModelError(
-            f"{input_name} appears already normalized (min={min_v:.4f}, max={max_v:.4f}). "
-            "DOFA expects raw Sentinel-2 DN in approximately [0,10000]."
-        )
+    reject_normalized_dn(x, input_name=input_name, model="DOFA")
 
     mean, std = stats
     std = np.maximum(std, 1e-6)
@@ -1078,6 +1073,7 @@ class DOFAEmbedder(EmbedderBase):
 
         x_bchw_all: list[np.ndarray] = []
         resize_meta_all: list[dict[str, Any]] = []
+        norm_meta_all: list[dict[str, Any]] = []
         for i, input_chw in enumerate(input_chws):
             if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(bands):
                 raise ModelError(
@@ -1092,6 +1088,7 @@ class DOFAEmbedder(EmbedderBase):
             x_chw, resize_meta = _resize_chw(x_chw, size=224)
             x_bchw_all.append(x_chw)
             resize_meta_all.append(resize_meta)
+            norm_meta_all.append(norm_meta)
 
         model, mmeta = _load_dofa_model(variant=variant, device=device)
         dev = str(mmeta.get("device", device))
@@ -1116,7 +1113,7 @@ class DOFAEmbedder(EmbedderBase):
                     model=self.model_name,
                     kind="on_the_fly",
                     backend=backend_l,
-                    source="tensor_input" if backend_l == "tensor" else self.input_spec.collection,
+                    source="tensor_input" if backend_l == "tensor" else ss.collection,
                     sensor=sensor,
                     temporal=t,
                     image_size=224,
@@ -1137,7 +1134,7 @@ class DOFAEmbedder(EmbedderBase):
                         "token_meta": tmeta,
                         "batch_infer": True,
                         "input_override": True,
-                        **norm_meta,
+                        **norm_meta_all[i],
                         **mmeta,
                         "raw_chw_shape": tuple(input_chws[i].shape),
                     },
