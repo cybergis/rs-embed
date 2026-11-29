@@ -481,6 +481,9 @@ def test_list_models_for_data_over_catalog_with_12_band_s2():
     for name in ("galileo", "prithvi", "clay", "scalemae", "satmae"):
         assert by_model[name]["compatible"], by_model[name]["reason"]
         assert by_model[name]["bands_used"]
+    # galileo takes S2 L1C and accepts L2A as a substitute.
+    assert by_model["galileo"]["match"] == "accepted"
+    assert by_model["prithvi"]["match"] == "exact"
 
 
 def test_list_models_for_data_reports_the_product_match(monkeypatch):
@@ -488,19 +491,21 @@ def test_list_models_for_data_reports_the_product_match(monkeypatch):
     monkeypatch.setitem(MODEL_SPECS, "mock_from_data_l1c", ("test", "_MockL1CFromDataEmbedder"))
     report = list_models_for_data(_twelve_band_userdata(fill_by_channel=False))
     by_model = {r["model"]: r for r in report}
-    assert (by_model["galileo"]["match"], by_model["galileo"]["warning"]) == ("exact", None)
-    l1c = by_model["mock_from_data_l1c"]
-    assert l1c["compatible"] and l1c["match"] == "accepted"
-    assert "also accepts" in l1c["warning"]
+    assert (by_model["agrifm"]["match"], by_model["agrifm"]["warning"]) == ("exact", None)
+    for name in ("mock_from_data_l1c", "galileo"):
+        l1c = by_model[name]
+        assert l1c["compatible"] and l1c["match"] == "accepted"
+        assert "also accepts" in l1c["warning"]
     assert by_model["gse"]["match"] == "incompatible"
 
     data = UserData(
         data=np.zeros((13, 8, 8), dtype=np.float32), collection="s2_l1c", spatial=_POINT
     )
     by_model = {r["model"]: r for r in list_models_for_data(data)}
-    assert by_model["mock_from_data_l1c"]["match"] == "exact"
-    assert by_model["galileo"]["match"] == "incompatible"
-    assert collection_for_product("s2_l2a") in by_model["galileo"]["reason"]
+    for name in ("mock_from_data_l1c", "galileo"):
+        assert (by_model[name]["match"], by_model[name]["warning"]) == ("exact", None)
+    assert by_model["agrifm"]["match"] == "incompatible"
+    assert collection_for_product("s2_l2a") in by_model["agrifm"]["reason"]
 
 
 def test_list_models_for_data_reports_undeclared_bands_per_model():
@@ -508,10 +513,10 @@ def test_list_models_for_data_reports_undeclared_bands_per_model():
     # is a reason per model, not an error for the whole report.
     data = UserData(data=np.zeros((10, 8, 8), dtype=np.float32), collection="s2", spatial=_POINT)
     by_model = {r["model"]: r for r in list_models_for_data(data)}
-    assert not by_model["galileo"]["compatible"]
-    assert "Declare bands explicitly" in by_model["galileo"]["reason"]
-    # The product itself is galileo's own; only the bands are wrong.
-    assert by_model["galileo"]["match"] == "exact"
+    assert not by_model["agrifm"]["compatible"]
+    assert "Declare bands explicitly" in by_model["agrifm"]["reason"]
+    # The product itself is agrifm's own; only the bands are wrong.
+    assert by_model["agrifm"]["match"] == "exact"
 
 
 def test_list_models_for_data_without_spatial_flags_georef_models():

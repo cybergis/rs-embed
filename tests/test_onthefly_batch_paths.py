@@ -163,7 +163,7 @@ def test_satmaepp_s2_batch_loads_once_and_batches_forward(monkeypatch):
             out.append(toks)
         return out
 
-    monkeypatch.setattr(satpp_s2, "_fetch_s2_sr_10_raw_chw", _fake_fetch)
+    monkeypatch.setattr(satpp_s2, "_fetch_s2_10_raw_chw", _fake_fetch)
     monkeypatch.setattr(satpp_s2, "_load_satmaepp_s2", _fake_load)
     monkeypatch.setattr(satpp_s2, "_satmaepp_s2_forward_tokens_batch", _fake_forward_batch)
 

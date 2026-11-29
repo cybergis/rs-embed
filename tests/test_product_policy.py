@@ -51,8 +51,8 @@ def test_fetch_product_swaps_the_collection_and_keeps_the_bands():
     with pytest.warns(
         ProductShiftWarning, match="takes s2_l2a input, but this request fetches s2_l1c"
     ):
-        out = resolve_sensor_for_model("galileo", sensor=None, fetch=FetchSpec(product="s2_l1c"))
-    default = default_sensor_for_model("galileo")
+        out = resolve_sensor_for_model("agrifm", sensor=None, fetch=FetchSpec(product="s2_l1c"))
+    default = default_sensor_for_model("agrifm")
     assert out.collection == _L1C
     assert out.bands == default.bands
 
@@ -60,12 +60,25 @@ def test_fetch_product_swaps_the_collection_and_keeps_the_bands():
 def test_fetching_the_model_own_product_does_not_warn():
     ctx = _no_product_warning()
     try:
-        out = resolve_sensor_for_model("galileo", sensor=None, fetch=FetchSpec(product="s2"))
-        explicit = default_sensor_for_model("galileo")
-        resolve_sensor_for_model("galileo", sensor=explicit)
+        out = resolve_sensor_for_model("agrifm", sensor=None, fetch=FetchSpec(product="s2"))
+        explicit = default_sensor_for_model("agrifm")
+        resolve_sensor_for_model("agrifm", sensor=explicit)
+        l1c = resolve_sensor_for_model("galileo", sensor=None, fetch=FetchSpec(product="s2_l1c"))
     finally:
         ctx.__exit__(None, None, None)
-    assert out.collection == _L2A
+    assert (out.collection, l1c.collection) == (_L2A, _L1C)
+
+
+@pytest.mark.parametrize(("model", "modality"), [("galileo", None), ("satmaepp", "s2_10b")])
+def test_l1c_models_fetch_l1c_and_accept_l2a(model, modality):
+    default = default_sensor_for_model(model, modality=modality)
+    assert default.collection == _L1C
+    assert product_policy_for_model(model, default) == ("s2_l1c", ("s2_l2a",))
+    with pytest.warns(ProductShiftWarning, match="fetches s2_l2a, which it also accepts"):
+        out = resolve_sensor_for_model(
+            model, sensor=None, fetch=FetchSpec(product="s2_l2a"), modality=modality
+        )
+    assert (out.collection, out.bands) == (_L2A, default.bands)
 
 
 def test_an_accepted_product_warns_that_it_is_accepted():

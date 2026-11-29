@@ -20,7 +20,7 @@ flowchart LR
 
 Every on-the-fly model declares an input sensor (a collection plus an ordered band list), and your declaration is matched against it per request.
 
-**Superset data is accepted.** If your declaration covers all bands the model needs, the needed channels are sliced out and reordered automatically. One 12-band Sentinel-2 L2A cube serves models that need 3, 6, or 10 of those bands — `galileo` takes its 10, an RGB model takes `B4/B3/B2`, all from the same declaration. Band aliases resolve the same way provider fetches resolve them (`"RED"` → `"B4"`, `"NIR_NARROW"` → `"B8A"`, …).
+**Superset data is accepted.** If your declaration covers all bands the model needs, the needed channels are sliced out and reordered automatically. One 12-band Sentinel-2 L2A cube serves models that need 3, 6, or 10 of those bands — `agrifm` takes its 10, an RGB model takes `B4/B3/B2`, all from the same declaration. Band aliases resolve the same way provider fetches resolve them (`"RED"` → `"B4"`, `"NIR_NARROW"` → `"B8A"`, …).
 
 **Insufficient data is refused.** A collection mismatch (e.g. S2 data offered to a MODIS model) or a missing band raises `ModelError` naming exactly what is missing. Precomputed models (`tessera`, `gse`, `copernicus`) are always refused — they have no imagery input. Call [`list_models_for_data`](#list_models_for_data) to see the verdict for every catalog model up front.
 
@@ -48,7 +48,7 @@ UserData(
 UserData.from_raster(path, *, collection, bands=None, temporal=None)  # reads pixels + crs + transform
 ```
 
-**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now (see [Products](#products)).
+**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`. `galileo` and `satmaepp` (`modality="s2_10b"`) take S2 L1C and accept L2A; the other S2 models take L2A and refuse L1C (see [Products](#products)).
 
 **`bands` may be omitted only for the canonical case.** An S2 L2A declaration with exactly 12 channels defaults to the canonical order `B1, B2, B3, B4, B5, B6, B7, B8, B8A, B9, B11, B12`, and an S2 L1C declaration with exactly 13 channels to the same order with `B10` after `B9`. Any other channel count, order, or collection must name its bands — band identity is never guessed from channel count.
 

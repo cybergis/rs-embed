@@ -536,7 +536,7 @@ class SatMAEPPEmbedder(EmbedderBase):
                 provider=self._get_provider(backend),
             )
         else:
-            # input_chw expected to be raw S2 SR values in band order (B4,B3,B2)
+            # input_chw expected to be raw S2 DN in band order (B4,B3,B2)
             if input_chw.ndim != 3 or input_chw.shape[0] != 3:
                 raise ModelError(
                     "input_chw must be CHW with 3 bands for satmaepp_rgb, got {shape}".format(

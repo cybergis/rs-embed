@@ -11,7 +11,7 @@ import numpy as np
 
 from rs_embed.core.specs import OutputSpec, PointBuffer, TemporalSpec
 from rs_embed.embedders.onthefly_satmaepp import SatMAEPPEmbedder
-from rs_embed.embedders.onthefly_satmaepp_s2 import _S2_SR_10_BANDS
+from rs_embed.embedders.onthefly_satmaepp_s2 import _S2_10_BANDS
 from rs_embed.tools.model_defaults import default_sensor_for_model
 
 _SPATIAL = PointBuffer(lon=0.0, lat=0.0, buffer_m=256)
@@ -24,7 +24,7 @@ def test_describe_exposes_rgb_and_s2_10b_modalities():
     assert set(mods) == {"rgb", "s2_10b"}
     assert desc["defaults"]["modality"] == "rgb"
     assert tuple(mods["rgb"]["bands"]) == ("B4", "B3", "B2")
-    assert tuple(mods["s2_10b"]["bands"]) == tuple(_S2_SR_10_BANDS)
+    assert tuple(mods["s2_10b"]["bands"]) == tuple(_S2_10_BANDS)
 
 
 def test_default_sensor_resolves_per_modality():
@@ -32,7 +32,10 @@ def test_default_sensor_resolves_per_modality():
     assert tuple(rgb.bands) == ("B4", "B3", "B2")
 
     s2 = default_sensor_for_model("satmaepp", modality="s2_10b")
-    assert tuple(s2.bands) == tuple(_S2_SR_10_BANDS)
+    assert tuple(s2.bands) == tuple(_S2_10_BANDS)
+    # fMoW-RGB is not Sentinel-2; fMoW-Sentinel is S2 L1C.
+    assert rgb.collection == "COPERNICUS/S2_SR_HARMONIZED"
+    assert s2.collection == "COPERNICUS/S2_HARMONIZED"
     assert str(getattr(s2, "modality", "")) == "s2_10b"
 
 
