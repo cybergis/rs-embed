@@ -11,6 +11,7 @@ from ..core.specs import ModelInputSpec, OutputSpec, SensorSpec, SpatialSpec, Te
 from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
 from ..tools.spatial import FULL_WINDOW, square_spatial
+from ..tools.temporal import TemporalRegime
 from .shared import require_sensor_bands
 
 
@@ -59,6 +60,10 @@ class EmbedderBase:
     # encodings derived from ``spatial``); requests without a spatial (such as
     # ungeoreferenced user-provided data) must be refused, never fabricated.
     _requires_georef: bool = False
+    # The forward pass encodes acquisition time (month, day of year, ...).
+    # Such models take every frame date from ``resolve_frame_timeline`` and
+    # declare how their pretraining dated frames; ``None`` = no time encoding.
+    _temporal_regime: TemporalRegime | None = None
     # The encoder takes a fixed band list, by position (``input_bands_for``):
     # ``resolve_input_sensor`` refuses a sensor with other bands instead of
     # letting them reach the encoder.
