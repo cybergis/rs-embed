@@ -2857,7 +2857,7 @@
 </ul>
 <hr />
 <h2 id="s2_10b-modality-sentinel-2-10-band"><code>s2_10b</code> modality (Sentinel-2 10-band)<a class="headerlink" href="#s2_10b-modality-sentinel-2-10-band" title="Permanent link">&para;</a></h2>
-<p>Select this path with <code>modality="s2_10b"</code>. It is the grouped-channel Sentinel-2 SR runtime with <code>image_size=96</code> and a single published checkpoint (<code>variant="large"</code>).</p>
+<p>Select this path with <code>modality="s2_10b"</code>. It is the grouped-channel Sentinel-2 runtime with <code>image_size=96</code> and a single published checkpoint (<code>variant="large"</code>). The checkpoint was pretrained on fMoW-Sentinel, which is S2 L1C, so this modality fetches L1C (GEE <code>S2_HARMONIZED</code>); S2 L2A, via <code>fetch=FetchSpec(product="s2_l2a")</code> or as user data, is accepted with a <code>ProductShiftWarning</code>.</p>
 <h3 id="input-contract_1">Input Contract<a class="headerlink" href="#input-contract_1" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2877,7 +2877,7 @@
 </tr>
 <tr>
 <td>Default collection</td>
-<td><code>COPERNICUS/S2_SR_HARMONIZED</code></td>
+<td><code>COPERNICUS/S2_HARMONIZED</code> (S2 L1C)</td>
 </tr>
 <tr>
 <td>Default bands (order)</td>
@@ -2889,7 +2889,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code>, <code>C=10</code> in the strict band order, raw SR <code>0..10000</code></td>
+<td><code>CHW</code>, <code>C=10</code> in the strict band order, raw DN <code>0..10000</code></td>
 </tr>
 <tr>
 <td>Side inputs</td>

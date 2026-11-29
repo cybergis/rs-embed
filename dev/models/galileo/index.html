@@ -2549,7 +2549,7 @@
 </tr>
 <tr>
 <td>Default collection</td>
-<td><code>COPERNICUS/S2_SR_HARMONIZED</code></td>
+<td><code>COPERNICUS/S2_HARMONIZED</code> (S2 L1C, as Galileo was pretrained); S2 L2A is accepted with a <code>ProductShiftWarning</code></td>
 </tr>
 <tr>
 <td>Default bands (order)</td>
@@ -2561,7 +2561,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw SR <code>0..10000</code></td>
+<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw DN <code>0..10000</code></td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2570,6 +2570,7 @@
 </tbody>
 </table>
 <p><code>T</code> is window-adaptive by default (see <a href="#temporal-sampling">Temporal Sampling</a>); pin it manually with <code>RS_EMBED_GALILEO_FRAMES</code> or <code>n_frames=</code>. <code>image_size % patch_size == 0</code> is a hard constraint — see <a href="#preprocessing-pipeline">Preprocessing Pipeline</a>.</p>
+<p>Galileo was pretrained on S2 L1C (top-of-atmosphere reflectance, GEE <code>S2_HARMONIZED</code>), and its normalization statistics are L1C statistics, so <code>rs-embed</code> fetches L1C by default. To fetch S2 L2A instead, pass <code>fetch=FetchSpec(product="s2_l2a")</code>; L2A user data is accepted too. Both give a <code>ProductShiftWarning</code>, since atmospheric correction shifts every band away from what the model saw in pretraining. Fetched S2 values are clipped to <code>0..10000</code>, which only affects very bright L1C pixels such as clouds and snow.</p>
 <hr />
 <h2 id="temporal-sampling">Temporal Sampling<a class="headerlink" href="#temporal-sampling" title="Permanent link">&para;</a></h2>
 <p>Galileo encodes <strong>month-of-year</strong> (0–11) per frame and pretrains on ~monthly composites capped at 12 frames. <code>rs-embed</code> matches that cadence by deriving the frame count from the requested window instead of using a fixed number — the same <code>fixed_or_equal_bins</code> policy used by <a href="../olmoearth/#temporal_mode"><code>olmoearth</code></a> (see the cross-model <a href="../../temporal_sampling/">Temporal Sampling</a> overview):</p>
@@ -2628,7 +2629,7 @@
 <p class="admonition-title">Constraint</p>
 <p><code>image_size % patch_size == 0</code> is required.</p>
 </div>
-<p><strong>Normalization.</strong> The default, <code>official_stats</code>, applies Galileo's pretraining normalization to each S2 band: <code>(x - (mean - 2·std)) / (4·std)</code>, with mean and std from Galileo's pretraining statistics. This is what upstream <code>train.py</code> and <code>eval.py</code> use. <code>none</code> passes raw SR (<code>0..10000</code>) to the encoder, which Galileo was not trained on.</p>
+<p><strong>Normalization.</strong> The default, <code>official_stats</code>, applies Galileo's pretraining normalization to each S2 band: <code>(x - (mean - 2·std)) / (4·std)</code>, with mean and std from Galileo's pretraining statistics. This is what upstream <code>train.py</code> and <code>eval.py</code> use. <code>none</code> passes raw DN (<code>0..10000</code>) to the encoder, which Galileo was not trained on.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
