@@ -1,10 +1,13 @@
 """The product registry and the product an embedder declares for its input."""
 
+import dataclasses
+
 import pytest
 
 from rs_embed.core.errors import SpecError
 from rs_embed.core.products import (
     PRODUCTS,
+    _key,
     collection_for_product,
     find_product,
     get_product,
@@ -19,10 +22,12 @@ _L2A = "COPERNICUS/S2_SR_HARMONIZED"
 
 
 def test_every_name_and_collection_belongs_to_one_product():
-    names = [n.lower() for p in PRODUCTS.values() for n in (p.id, *p.aliases)]
+    # Compared the way lookups normalize them.
+    names = [_key(n) for p in PRODUCTS.values() for n in (p.id, *p.aliases)]
     assert len(names) == len(set(names))
     collections = [c.upper() for p in PRODUCTS.values() for c in p.collections.values()]
     assert len(collections) == len(set(collections))
+    assert len(set(PRODUCTS.values())) == len(PRODUCTS)  # products are hashable
 
 
 @pytest.mark.parametrize("pid", sorted(PRODUCTS))
@@ -65,14 +70,12 @@ def test_input_spec_from_product_takes_the_registry_collection():
     }
 
 
-def test_input_spec_infers_the_product_of_a_registered_collection():
+def test_input_spec_product_follows_its_collection():
     assert ModelInputSpec(collection=_L2A, bands=("B2",)).product == "s2_l2a"
     assert ModelInputSpec(collection="MODIS/061/MOD09GA", bands=("b01",)).product is None
-
-
-def test_input_spec_refuses_a_collection_of_another_product():
-    with pytest.raises(SpecError, match="not a collection of product 's2_l1c'"):
-        ModelInputSpec(collection=_L2A, bands=("B2",), product="s2_l1c")
+    spec = ModelInputSpec.from_product("s2_l2a", bands=("B2",))
+    other = dataclasses.replace(spec, collection=collection_for_product("s2_l1c"))
+    assert other.product == "s2_l1c"
 
 
 # satvision picks among MODIS products with fallbacks of its own.

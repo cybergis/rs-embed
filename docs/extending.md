@@ -233,7 +233,7 @@ embedder never leaks provider internals.
 If your model uses a fixed collection and band set, declare `input_spec` as a class attribute.
 The base `fetch_input()` does the provider call for you — no code to write.
 
-Name the product the model was trained on (`"s2_l2a"`, `"s2_l1c"`, ...; see `rs_embed.core.products`) with `ModelInputSpec.from_product`; the collection id comes from the product registry, and `input_spec.product` records the product. `describe()` can report the input with `**self.input_spec.describe_inputs()` (product, collection and bands).
+Name the product the model takes as input (`"s2_l2a"`, `"s2_l1c"`, ...; see `rs_embed.core.products`) with `ModelInputSpec.from_product`; the collection id comes from the product registry, and `input_spec.product` reads the product back. `describe()` can report the input with `**self.input_spec.describe_inputs()` (product, collection and bands).
 
 ```python
 from rs_embed.core.specs import ModelInputSpec

@@ -95,6 +95,7 @@ def test_collection_aliases_resolve_and_full_ids_pass_through():
     assert normalize_collection_id("SOME/OTHER/COLLECTION") == "SOME/OTHER/COLLECTION"
     assert normalize_collection_id("s2_l1c") == S2_L1C
     assert normalize_collection_id("S2-TOA") == S2_L1C
+    assert normalize_collection_id("sentinel-2-l2a") == S2
 
 
 def test_canonical_band_names_resolve_aliases_and_case():

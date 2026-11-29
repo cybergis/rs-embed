@@ -11,7 +11,9 @@ provider collection ids; everything else looks them up here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from .errors import SpecError
 
@@ -54,8 +56,8 @@ class Product:
     canonical_bands : tuple[str, ...]
         Full band order assumed when user data omits its band names; empty
         when the product has no single order.
-    collections : dict[str, str]
-        Collection id per provider.
+    collections : Mapping[str, str]
+        Collection id per provider (read-only).
     aliases : tuple[str, ...]
         Other names users may give for the product.
     """
@@ -66,55 +68,68 @@ class Product:
     units: str
     value_range: tuple[float, float] | None
     canonical_bands: tuple[str, ...]
-    collections: dict[str, str]
+    collections: Mapping[str, str] = field(hash=False)
     aliases: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "collections", MappingProxyType(dict(self.collections)))
 
-PRODUCTS: dict[str, Product] = {
-    p.id: p
-    for p in (
-        Product(
-            id="s2_l1c",
-            family="s2",
-            level="l1c",
-            units="toa_reflectance_x10000",
-            value_range=(0.0, 10000.0),
-            canonical_bands=_S2_L1C_BANDS,
-            collections={"gee": "COPERNICUS/S2_HARMONIZED"},
-            aliases=("s2l1c", "s2_toa", "sentinel2_l1c", "sentinel_2_l1c"),
-        ),
-        Product(
-            id="s2_l2a",
-            family="s2",
-            level="l2a",
-            units="surface_reflectance_x10000",
-            value_range=(0.0, 10000.0),
-            canonical_bands=_S2_L2A_BANDS,
-            collections={"gee": "COPERNICUS/S2_SR_HARMONIZED"},
-            # Plain "s2" has always meant L2A.
-            aliases=("s2", "s2_sr", "s2l2a", "sentinel2", "sentinel_2"),
-        ),
-        Product(
-            id="s1_grd",
-            family="s1",
-            level="grd",
-            units="sigma0_db",
-            value_range=None,
-            canonical_bands=(),
-            collections={"gee": "COPERNICUS/S1_GRD"},
-            aliases=("s1", "sentinel1", "sentinel_1"),
-        ),
-        Product(
-            id="s1_grd_float",
-            family="s1",
-            level="grd",
-            units="sigma0_linear",
-            value_range=None,
-            canonical_bands=(),
-            collections={"gee": "COPERNICUS/S1_GRD_FLOAT"},
-        ),
-    )
-}
+
+PRODUCTS: Mapping[str, Product] = MappingProxyType(
+    {
+        p.id: p
+        for p in (
+            Product(
+                id="s2_l1c",
+                family="s2",
+                level="l1c",
+                units="toa_reflectance_x10000",
+                value_range=(0.0, 10000.0),
+                canonical_bands=_S2_L1C_BANDS,
+                collections={"gee": "COPERNICUS/S2_HARMONIZED"},
+                aliases=("s2l1c", "s2_toa", "sentinel2_l1c", "sentinel_2_l1c"),
+            ),
+            Product(
+                id="s2_l2a",
+                family="s2",
+                level="l2a",
+                units="surface_reflectance_x10000",
+                value_range=(0.0, 10000.0),
+                canonical_bands=_S2_L2A_BANDS,
+                collections={"gee": "COPERNICUS/S2_SR_HARMONIZED"},
+                # Plain "s2" has always meant L2A.
+                aliases=(
+                    "s2",
+                    "s2_sr",
+                    "s2l2a",
+                    "sentinel2",
+                    "sentinel_2",
+                    "sentinel2_l2a",
+                    "sentinel_2_l2a",
+                ),
+            ),
+            Product(
+                id="s1_grd",
+                family="s1",
+                level="grd",
+                units="sigma0_db",
+                value_range=None,
+                canonical_bands=(),
+                collections={"gee": "COPERNICUS/S1_GRD"},
+                aliases=("s1", "sentinel1", "sentinel_1"),
+            ),
+            Product(
+                id="s1_grd_float",
+                family="s1",
+                level="grd",
+                units="sigma0_linear",
+                value_range=None,
+                canonical_bands=(),
+                collections={"gee": "COPERNICUS/S1_GRD_FLOAT"},
+            ),
+        )
+    }
+)
 
 
 def _key(name: str) -> str:
@@ -129,9 +144,14 @@ _BY_COLLECTION: dict[str, Product] = {
 }
 
 
+def product_for_collection(collection: str) -> Product | None:
+    """The product a collection id holds, if the collection is registered."""
+    return _BY_COLLECTION.get(str(collection or "").strip().upper())
+
+
 def find_product(name: str) -> Product | None:
     """The product a product name, alias or collection id refers to, if any."""
-    return _BY_NAME.get(_key(name)) or _BY_COLLECTION.get(str(name or "").strip().upper())
+    return _BY_NAME.get(_key(name)) or product_for_collection(name)
 
 
 def get_product(name: str) -> Product:

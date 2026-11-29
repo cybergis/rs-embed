@@ -48,7 +48,7 @@ UserData(
 UserData.from_raster(path, *, collection, bands=None, temporal=None)  # reads pixels + crs + transform
 ```
 
-**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`.
+**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now.
 
 **`bands` may be omitted only for the canonical case.** An S2 L2A declaration with exactly 12 channels defaults to the canonical order `B1, B2, B3, B4, B5, B6, B7, B8, B8A, B9, B11, B12`, and an S2 L1C declaration with exactly 13 channels to the same order with `B10` after `B9`. Any other channel count, order, or collection must name its bands — band identity is never guessed from channel count.
 

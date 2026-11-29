@@ -11,7 +11,7 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 ### Added
 
 - **`providers.fetch.sensor_fetch_kwargs(sensor)`** turns a resolved `SensorSpec` into fetch keyword arguments, and **`EmbedderBase.resolve_input_sensor(sensor, *, check_bands=True)`** returns the sensor every fetch path of an embedder uses (the given one, else the model default); an override validates the sensor and passes `check_bands` on to `super()`. Custom `fetch_input` overrides should use both instead of collection literals.
-- **Imagery products.** `rs_embed.core.products` maps product names (`s2_l1c`, `s2_l2a`, `s1_grd`, `s1_grd_float`) and their aliases to collection ids. `ModelInputSpec.from_product(...)` declares a model's input by product, `ModelInputSpec.product` records it, and on-the-fly models' `describe()` inputs report it. `UserData` takes S2 L1C names (`s2_l1c`, `s2_toa`) and defaults a 13-channel L1C array to the canonical order with `B10`.
+- **Imagery products.** `rs_embed.core.products` maps product names (`s2_l1c`, `s2_l2a`, `s1_grd`, `s1_grd_float`) and their aliases to collection ids. `ModelInputSpec.from_product(...)` declares a model's input by product, `ModelInputSpec.product` reads it back, and on-the-fly models' `describe()` inputs report it. `UserData` recognizes S2 L1C names (`s2_l1c`, `s2_toa`) and defaults a 13-channel L1C array to the canonical order with `B10`; no model takes L1C input yet.
 - **`EmbedderBase._fixed_input_bands` and `input_bands_for(sensor)`** let an embedder whose encoder takes a fixed band list refuse a sensor with other bands; `providers.fetch.s1_collection_id(use_float_linear)` names the S1 collection a provider fetches.
 
 ### Changed

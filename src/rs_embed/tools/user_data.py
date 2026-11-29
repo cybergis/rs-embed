@@ -159,7 +159,7 @@ def match_user_data_to_sensor(
 
 
 def warn_on_suspicious_value_range(data: UserData) -> None:
-    """Warn when values look already normalized for a raw-DN product.
+    """Warn when values look already normalized for a registered raw-DN product.
 
     The user-data contract expects raw provider units; reflectance already
     scaled to ``0..1`` fed into a DN-normalizing embedder produces silently

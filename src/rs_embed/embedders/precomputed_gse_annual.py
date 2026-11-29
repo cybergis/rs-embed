@@ -63,6 +63,7 @@ class GSEAnnualEmbedder(EmbedderBase):
     )
 
     def describe(self) -> dict[str, Any]:
+        ds = self._default_sensor()
         return {
             "type": "precomputed",
             "backend": ["provider"],
@@ -70,9 +71,9 @@ class GSEAnnualEmbedder(EmbedderBase):
             "output": ["grid", "pooled"],
             "source": _GSE_COLLECTION,
             "defaults": {
-                "scale_m": 10,
-                "fill_value": -9999.0,
-                "composite": "mosaic",
+                "scale_m": ds.scale_m,
+                "fill_value": ds.fill_value,
+                "composite": ds.composite,
             },
             "notes": "Downloads the EPSG:3857 common grid with computePixels; returns [C,H,W] or pooled [C].",
         }
@@ -123,7 +124,8 @@ class GSEAnnualEmbedder(EmbedderBase):
             )
             temporal = TemporalSpec.year(year)
 
-        scale_m = int(getattr(sensor, "scale_m", 10) if sensor is not None else 10)
+        ds = self._default_sensor()
+        scale_m = int(sensor.scale_m if sensor is not None else ds.scale_m)
 
         _warn_if_legacy_max_pixels_env()
         provider = self._get_provider(backend)
@@ -135,11 +137,11 @@ class GSEAnnualEmbedder(EmbedderBase):
             temporal=temporal,
             collection=_GSE_COLLECTION,
             scale_m=scale_m,
-            fill_value=-9999.0,
-            composite="mosaic",
+            fill_value=ds.fill_value,
+            composite=ds.composite,
         )
         emb_chw = np.asarray(emb_chw, dtype=np.float32)
-        emb_chw[emb_chw == -9999] = np.nan
+        emb_chw[emb_chw == ds.fill_value] = np.nan
         nodata_fraction = float(np.isnan(emb_chw[0]).mean()) if emb_chw.size else 0.0
 
         meta = build_meta(
