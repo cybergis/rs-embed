@@ -31,6 +31,10 @@ from ..providers.fetch import (
 from ..providers.fetch import (
     fetch_s1_vvvh_raw_chw_with_meta as _fetch_s1_vvvh_raw_chw_with_meta,
 )
+from ..providers.fetch import (
+    s1_collection_id,
+    sensor_fetch_kwargs,
+)
 from ..providers.resolution import is_provider_backend
 from ..tools.runtime import load_cached_with_device as _load_cached_with_device
 from ..tools.shape import (
@@ -728,6 +732,7 @@ class OlmoEarthEmbedder(EmbedderBase):
     # Square-input model: marks it for the API tiling path (its own fetch_input
     # squares the ROI for the single-input case and skips it when tiling).
     _requires_square_input = True
+    _fixed_input_bands = True
     DEFAULT_VARIANT = _DEFAULT_VARIANT
     DEFAULT_IMAGE_SIZE = _DEFAULT_IMAGE_SIZE
     DEFAULT_PATCH_SIZE = _DEFAULT_PATCH_SIZE
@@ -799,11 +804,11 @@ class OlmoEarthEmbedder(EmbedderBase):
             "input_bands": list(_S2_BANDS_GEE),
             "modalities": {
                 "s2": {
-                    "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                    "bands": list(_S2_BANDS_GEE),
+                    "collection": self.input_spec.collection,
+                    "bands": list(self.input_spec.bands),
                 },
                 "s1": {
-                    "collection": "COPERNICUS/S1_GRD",
+                    "collection": s1_collection_id(False),
                     "bands": list(_S1_BANDS_GEE),
                     "defaults": {
                         # OlmoEarth S1 normalization stats are in dB → fetch
@@ -885,6 +890,11 @@ class OlmoEarthEmbedder(EmbedderBase):
         assert self.input_spec is not None
         return self.input_spec.to_sensor_spec()
 
+    def input_bands_for(self, sensor: SensorSpec) -> tuple[str, ...]:
+        if _normalize_modality(getattr(sensor, "modality", "s2")) == "s1":
+            return tuple(_S1_BANDS_GEE)
+        return tuple(self.input_spec.bands)
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -907,6 +917,7 @@ class OlmoEarthEmbedder(EmbedderBase):
         ``RS_EMBED_OLMOEARTH_TEMPORAL_MODE`` / ``"single"`` so generic
         pipeline callers keep working unchanged.
         """
+        sensor = self.resolve_input_sensor(sensor)
         modality = _normalize_modality(getattr(sensor, "modality", "s2"))
         t = temporal_to_range(temporal)
         mode = (
@@ -934,12 +945,7 @@ class OlmoEarthEmbedder(EmbedderBase):
                     provider,
                     spatial=spatial,
                     bins=bins,
-                    collection=sensor.collection,
-                    bands=_S2_BANDS_GEE,
-                    scale_m=int(sensor.scale_m),
-                    cloudy_pct=int(sensor.cloudy_pct),
-                    composite=str(sensor.composite),
-                    fill_value=float(sensor.fill_value),
+                    **sensor_fetch_kwargs(sensor),
                 )
             else:
                 raw_t, meta = _fetch_s1_vvvh_binned_raw_tchw(
@@ -964,12 +970,7 @@ class OlmoEarthEmbedder(EmbedderBase):
                 provider,
                 spatial=spatial,
                 temporal=t,
-                collection=sensor.collection,
-                bands=_S2_BANDS_GEE,
-                scale_m=int(sensor.scale_m),
-                cloudy_pct=int(sensor.cloudy_pct),
-                composite=str(sensor.composite),
-                fill_value=float(sensor.fill_value),
+                **sensor_fetch_kwargs(sensor),
             )
             s2_meta = roi_fetch_meta(geo_roi) or {}
             return FetchResult(data=raw, meta=s2_meta)
@@ -1034,8 +1035,7 @@ class OlmoEarthEmbedder(EmbedderBase):
         # prefetched square would not be cropped back to the ROI.
         prefetch_roi = (fetch_meta or {}).get("roi_window_geo")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
         modality = _normalize_modality(getattr(sensor, "modality", "s2"))
         t = temporal_to_range(temporal)
         temporal_mode = _expand_auto_mode(_resolve_temporal_mode(model_config), t)
@@ -1179,8 +1179,7 @@ class OlmoEarthEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("olmoearth expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         temporal_mode = _expand_auto_mode(_resolve_temporal_mode(model_config), t)
         provider = self._get_provider(backend)
@@ -1253,8 +1252,7 @@ class OlmoEarthEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("olmoearth expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
         modality = _normalize_modality(getattr(sensor, "modality", "s2"))
         t = temporal_to_range(temporal)
 
@@ -1502,7 +1500,10 @@ def _build_embedding_meta(
         model=model_name,
         kind="on_the_fly",
         backend=str(backend).lower(),
-        source=sensor.collection,
+        # The S1 fetch picks its collection from use_float_linear.
+        source=(
+            s1_collection_id(sensor.use_float_linear) if modality == "s1" else sensor.collection
+        ),
         sensor=sensor,
         temporal=temporal,
         image_size=image_size,

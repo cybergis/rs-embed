@@ -21,6 +21,9 @@ from ..providers.base import ProviderBase
 from ..providers.fetch import (
     fetch_collection_patch_chw as _fetch_collection_patch_chw,
 )
+from ..providers.fetch import (
+    sensor_fetch_kwargs,
+)
 from ..providers.resolution import (
     is_provider_backend,
 )
@@ -561,21 +564,13 @@ def _fetch_s2_sr_10_raw_chw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
-    scale_m: int,
-    cloudy_pct: int,
-    composite: str,
-    fill_value: float,
+    sensor: SensorSpec,
 ) -> np.ndarray:
     raw = _fetch_collection_patch_chw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=tuple(_S2_SR_10_BANDS),
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
     arr = np.asarray(raw, dtype=np.float32)
     if arr.ndim != 3 or int(arr.shape[0]) != len(_S2_SR_10_BANDS):
@@ -610,6 +605,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
     # fetch paths) enlarge a rectangular ROI to a square of real imagery; the token
     # grid is then cropped back to the ROI window.
     _requires_square_input = True
+    _fixed_input_bands = True
 
     input_spec = ModelInputSpec(
         collection="COPERNICUS/S2_SR_HARMONIZED",
@@ -724,19 +720,12 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("satmaepp modality='s2_10b' expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
 
         # Fetch-square ROI window: set on the direct fetch below, or carried in
         # fetch_meta when the API/batch prefetched a square. The token grid is
         # cropped back to it (full frame → no-op, behavior unchanged).
         geo_roi = geo_roi_from_meta(fetch_meta)
-
-        if tuple(sensor.bands) != tuple(_S2_SR_10_BANDS):
-            raise ModelError(
-                "satmaepp modality='s2_10b' requires exact band order "
-                f"{_S2_SR_10_BANDS}; got {tuple(sensor.bands)}"
-            )
 
         runtime_cfg = _resolve_satmaepp_s2_runtime_config(
             model_config=model_config,
@@ -760,10 +749,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
                 provider=self._get_provider(backend),
                 spatial=spatial,
                 temporal=t,
-                scale_m=int(getattr(sensor, "scale_m", 10)),
-                cloudy_pct=int(getattr(sensor, "cloudy_pct", 30)),
-                composite=str(getattr(sensor, "composite", "median")),
-                fill_value=float(getattr(sensor, "fill_value", 0.0)),
+                sensor=sensor,
             )
         else:
             if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(_S2_SR_10_BANDS):
@@ -841,13 +827,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
         if not spatials:
             return []
 
-        if sensor is None:
-            sensor = self._default_sensor()
-        if tuple(sensor.bands) != tuple(_S2_SR_10_BANDS):
-            raise ModelError(
-                "satmaepp modality='s2_10b' requires exact band order "
-                f"{_S2_SR_10_BANDS}; got {tuple(sensor.bands)}"
-            )
+        sensor = self.resolve_input_sensor(sensor)
 
         runtime_cfg = _resolve_satmaepp_s2_runtime_config(
             model_config=model_config,
@@ -876,10 +856,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
                 provider=provider,
                 spatial=sq,
                 temporal=t,
-                scale_m=int(getattr(sensor, "scale_m", 10)),
-                cloudy_pct=int(getattr(sensor, "cloudy_pct", 30)),
-                composite=str(getattr(sensor, "composite", "median")),
-                fill_value=float(getattr(sensor, "fill_value", 0.0)),
+                sensor=sensor,
             ),
             max_workers=self._resolve_fetch_workers(n),
         )
@@ -972,13 +949,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
         if not spatials:
             return []
 
-        if sensor is None:
-            sensor = self._default_sensor()
-        if tuple(sensor.bands) != tuple(_S2_SR_10_BANDS):
-            raise ModelError(
-                "satmaepp modality='s2_10b' requires exact band order "
-                f"{_S2_SR_10_BANDS}; got {tuple(sensor.bands)}"
-            )
+        sensor = self.resolve_input_sensor(sensor)
 
         runtime_cfg = _resolve_satmaepp_s2_runtime_config(
             model_config=model_config,

@@ -12,7 +12,7 @@ from ..core.errors import ModelError, ProviderError, SpecError
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
 from ..tools.projection import COMMON_CRS, web_mercator_bounds
 from .base import ProviderBase
-from .fetch import fetch_bins_concurrently
+from .fetch import fetch_bins_concurrently, s1_collection_id
 from .gee_utils import (
     _bbox_recursive_fallback,
     _build_s1_dualpol_collection,
@@ -289,7 +289,7 @@ class GEEProvider(ProviderBase):
         temporal.validate()
 
         region = self.get_region(spatial)
-        collection_id = "COPERNICUS/S1_GRD_FLOAT" if bool(use_float_linear) else "COPERNICUS/S1_GRD"
+        collection_id = s1_collection_id(use_float_linear)
         base = (
             ee.ImageCollection(collection_id)
             .filterDate(temporal.start, temporal.end)

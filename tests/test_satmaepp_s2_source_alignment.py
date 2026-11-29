@@ -17,17 +17,23 @@ def test_fetch_s2_sr_10_raw_chw_preserves_source_values(monkeypatch):
     raw[3, 0, 0] = np.inf
     raw[4, 0, 0] = -np.inf
 
-    monkeypatch.setattr(satpp_s2, "_fetch_collection_patch_chw", lambda *args, **kwargs: raw)
+    seen = {}
 
+    def _fake_fetch(*args, collection, bands, **kwargs):
+        seen.update(collection=collection, bands=bands)
+        return raw
+
+    monkeypatch.setattr(satpp_s2, "_fetch_collection_patch_chw", _fake_fetch)
+
+    sensor = SatMAEPPSentinel10Embedder.input_spec.to_sensor_spec()
     out = _fetch_s2_sr_10_raw_chw(
         provider=object(),
         spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=256),
         temporal=TemporalSpec.year(2020),
-        scale_m=10,
-        cloudy_pct=30,
-        composite="median",
-        fill_value=0.0,
+        sensor=sensor,
     )
+
+    assert seen == {"collection": sensor.collection, "bands": tuple(sensor.bands)}
 
     assert float(out[0, 0, 0]) == -3.0
     assert float(out[1, 0, 0]) == 20001.0

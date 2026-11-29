@@ -153,7 +153,7 @@ def test_terrafm_batch_prefetch_passes_raw_input(monkeypatch):
     monkeypatch.setattr(
         tf,
         "_fetch_s2_sr_12_chw",
-        lambda provider, spatial, temporal, **kw: np.full((12, 8, 8), 0.1, dtype=np.float32),
+        lambda provider, spatial, temporal, **kw: np.full((12, 8, 8), 1000.0, dtype=np.float32),
     )
 
     seen = []
@@ -176,7 +176,7 @@ def test_terrafm_batch_prefetch_passes_raw_input(monkeypatch):
     assert len(out) == 2
     assert seen_backend["value"] == "auto"
     assert seen[0][0] == 12
-    assert seen[0][1] >= 999.0  # 0.1 * 10000
+    assert seen[0][1] == 1000.0  # raw DN, as fetched
 
 
 def test_terramind_batch_prefetch_passes_raw_input(monkeypatch):

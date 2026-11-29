@@ -30,6 +30,10 @@ from ..providers.fetch import (
 from ..providers.fetch import (
     normalize_s1_vvvh_chw as _normalize_s1_vvvh_chw,
 )
+from ..providers.fetch import (
+    s1_collection_id,
+    sensor_fetch_kwargs,
+)
 from ..providers.resolution import (
     is_provider_backend,
 )
@@ -670,21 +674,13 @@ def _fetch_s2_sr_10_raw_chw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
+    sensor: SensorSpec,
 ) -> np.ndarray:
     raw = _fetch_collection_patch_chw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=tuple(_S2_SR_10_BANDS),
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
     return np.clip(raw, 0.0, 10000.0).astype(np.float32)
 
@@ -1018,6 +1014,7 @@ class THORBaseEmbedder(EmbedderBase):
     # square of real imagery (in addition to the native_snap per-input squaring)
     # and emits roi_window_geo; the output grid is cropped back to the ROI.
     _requires_square_input = True
+    _fixed_input_bands = True
     DEFAULT_MODEL_KEY = "thor_v1_base"
     DEFAULT_IMAGE_SIZE = 288
     DEFAULT_FETCH_WORKERS = 8
@@ -1074,17 +1071,19 @@ class THORBaseEmbedder(EmbedderBase):
                     "bands": list(self.input_spec.bands),
                 },
                 "s1": {
-                    "collection": "COPERNICUS/S1_GRD_FLOAT (default) or COPERNICUS/S1_GRD",
+                    "collection": (
+                        f"{s1_collection_id(True)} (default) or {s1_collection_id(False)}"
+                    ),
                     "bands": list(_S1_VVVH_BANDS),
                 },
             },
             "modalities": {
                 "s2": {
-                    "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                    "bands": tuple(_S2_SR_10_BANDS),
+                    "collection": self.input_spec.collection,
+                    "bands": tuple(self.input_spec.bands),
                 },
                 "s1": {
-                    "collection": "COPERNICUS/S1_GRD_FLOAT",
+                    "collection": s1_collection_id(True),
                     "bands": tuple(_S1_VVVH_BANDS),
                     "defaults": {
                         "use_float_linear": True,
@@ -1145,7 +1144,7 @@ class THORBaseEmbedder(EmbedderBase):
         modality_l = _normalize_thor_modality(modality)
         if modality_l == "s1":
             return SensorSpec(
-                collection="COPERNICUS/S1_GRD_FLOAT",
+                collection=s1_collection_id(True),
                 bands=tuple(_S1_VVVH_BANDS),
                 scale_m=10,
                 cloudy_pct=30,
@@ -1166,6 +1165,10 @@ class THORBaseEmbedder(EmbedderBase):
             modality="s2",
         )
 
+    def input_bands_for(self, sensor: SensorSpec) -> tuple[str, ...]:
+        modality = _normalize_thor_modality(getattr(sensor, "modality", "s2"))
+        return tuple(_THOR_MODALITY_SENSOR_BANDS[modality])
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -1175,6 +1178,7 @@ class THORBaseEmbedder(EmbedderBase):
         sensor: SensorSpec,
         square_input: bool = True,
     ) -> FetchResult | None:
+        sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         modality = _normalize_thor_modality(getattr(sensor, "modality", "s2"))
         # Fetch-square: enlarge a rectangular ROI to a square of real imagery so the
@@ -1201,15 +1205,7 @@ class THORBaseEmbedder(EmbedderBase):
             )
             return FetchResult(data=raw, meta={**meta, **(roi_fetch_meta(geo_roi) or {})})
 
-        raw = _fetch_s2_sr_10_raw_chw(
-            provider,
-            spatial,
-            t,
-            scale_m=int(getattr(sensor, "scale_m", 10)),
-            cloudy_pct=int(getattr(sensor, "cloudy_pct", 30)),
-            composite=str(getattr(sensor, "composite", "median")),
-            fill_value=float(getattr(sensor, "fill_value", 0.0)),
-        )
+        raw = _fetch_s2_sr_10_raw_chw(provider, spatial, t, sensor=sensor)
         return FetchResult(data=raw, meta=roi_fetch_meta(geo_roi) or {})
 
     def get_embedding(
@@ -1228,7 +1224,7 @@ class THORBaseEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("thor expects a provider backend (or 'auto').")
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         modality = _normalize_thor_modality(getattr(ss, "modality", "s2"))
         # Fetch-square ROI window: carried in fetch_meta when the API prefetched a
@@ -1253,12 +1249,13 @@ class THORBaseEmbedder(EmbedderBase):
         max_native_tokens = int(runtime_cfg["max_native_tokens"])
         input_prep_mode = str(runtime_cfg["input_prep_mode"])
 
-        source = str(getattr(ss, "collection", "COPERNICUS/S2_SR_HARMONIZED"))
         scale_m = int(getattr(ss, "scale_m", 10))
         cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
         composite = str(getattr(ss, "composite", "median"))
         fill_value = float(getattr(ss, "fill_value", 0.0))
         use_float_linear = bool(getattr(ss, "use_float_linear", True))
+        # The S1 fetch picks its collection from use_float_linear.
+        source = s1_collection_id(use_float_linear) if modality == "s1" else ss.collection
         s1_require_iw = bool(getattr(ss, "s1_require_iw", True))
         s1_relax_iw_on_empty = bool(getattr(ss, "s1_relax_iw_on_empty", True))
         orbit = getattr(ss, "orbit", None)
@@ -1494,12 +1491,11 @@ class THORBaseEmbedder(EmbedderBase):
             raise ModelError("thor expects a provider backend (or 'auto').")
 
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         modality = _normalize_thor_modality(getattr(ss, "modality", "s2"))
         provider = self._get_provider(backend_l)
 
         scale_m = int(getattr(ss, "scale_m", 10))
-        cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
         composite = str(getattr(ss, "composite", "median"))
         fill_value = float(getattr(ss, "fill_value", 0.0))
         use_float_linear = bool(getattr(ss, "use_float_linear", True))
@@ -1522,15 +1518,7 @@ class THORBaseEmbedder(EmbedderBase):
                     relax_iw_on_empty=s1_relax_iw_on_empty,
                 )
                 return raw
-            return _fetch_s2_sr_10_raw_chw(
-                provider,
-                sq,
-                t,
-                scale_m=scale_m,
-                cloudy_pct=cloudy_pct,
-                composite=composite,
-                fill_value=fill_value,
-            )
+            return _fetch_s2_sr_10_raw_chw(provider, sq, t, sensor=ss)
 
         # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
         # each item's output grid is cropped back to its ROI.

@@ -156,6 +156,15 @@ def sensor_fetch_kwargs(sensor: SensorSpec) -> dict[str, Any]:
     }
 
 
+def s1_collection_id(use_float_linear: bool) -> str:
+    """The Sentinel-1 GRD collection a provider fetches.
+
+    ``use_float_linear`` picks linear-power floats over the dB collection; the
+    S1 fetch helpers take this flag, not ``sensor.collection``.
+    """
+    return "COPERNICUS/S1_GRD_FLOAT" if bool(use_float_linear) else "COPERNICUS/S1_GRD"
+
+
 def _require_s1_support(provider: ProviderBase, method: str) -> None:
     if not hasattr(provider, method):
         raise ModelError(

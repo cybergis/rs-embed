@@ -32,6 +32,10 @@ from ..providers.fetch import (
 from ..providers.fetch import (
     normalize_s1_vvvh_chw as _normalize_s1_vvvh_chw,
 )
+from ..providers.fetch import (
+    s1_collection_id,
+    sensor_fetch_kwargs,
+)
 from ..tools.normalization import (
     coerce_single_input_chw,
 )
@@ -134,23 +138,15 @@ def _fetch_s2_sr_12_chw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
+    sensor: SensorSpec,
 ) -> np.ndarray:
-    """Returns CHW float32 in [0,1], resized later to 224."""
-    raw = _fetch_collection_patch_chw(
+    """Raw S2 DN as CHW float32; TerraFM's own scaling is applied later."""
+    return _fetch_collection_patch_chw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=tuple(_S2_SR_12_BANDS),
-        scale_m=int(scale_m),
-        cloudy_pct=int(cloudy_pct),
-        composite=str(composite),
-        fill_value=0.0,
+        **sensor_fetch_kwargs(sensor),
     )
-    return np.clip(raw / 10000.0, 0.0, 1.0).astype(np.float32)
 
 
 # -----------------------------
@@ -479,6 +475,7 @@ class TerraFMBEmbedder(EmbedderBase):
     # Square-input model: marks it for the API tiling path (its own fetch_input
     # squares the ROI for the single-input case and skips it when tiling).
     _requires_square_input = True
+    _fixed_input_bands = True
 
     # Primary modality spec (S2 12-band). TerraFM also supports S1 VV/VH via
     # its custom fetch_input() override; this spec documents the default path.
@@ -516,17 +513,19 @@ class TerraFMBEmbedder(EmbedderBase):
                     "bands": list(self.input_spec.bands),
                 },
                 "s1": {
-                    "collection": "COPERNICUS/S1_GRD_FLOAT (default) or COPERNICUS/S1_GRD",
+                    "collection": (
+                        f"{s1_collection_id(True)} (default) or {s1_collection_id(False)}"
+                    ),
                     "bands": ["VV", "VH"],
                 },
             },
             "modalities": {
                 "s2": {
-                    "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                    "bands": _S2_SR_12_BANDS,
+                    "collection": self.input_spec.collection,
+                    "bands": list(self.input_spec.bands),
                 },
                 "s1": {
-                    "collection": "COPERNICUS/S1_GRD_FLOAT",
+                    "collection": s1_collection_id(True),
                     "bands": ["VV", "VH"],
                     "defaults": {
                         "use_float_linear": True,
@@ -581,6 +580,11 @@ class TerraFMBEmbedder(EmbedderBase):
         v = int(os.environ.get("RS_EMBED_TERRAFM_BATCH_SIZE", str(default_bs)))
         return max(1, v)
 
+    def input_bands_for(self, sensor: SensorSpec) -> tuple[str, ...]:
+        if str(getattr(sensor, "modality", "s2") or "s2").lower() == "s1":
+            return ("VV", "VH")
+        return tuple(self.input_spec.bands)
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -611,6 +615,7 @@ class TerraFMBEmbedder(EmbedderBase):
         FetchResult
             Raw CHW array and fetch-time metadata.
         """
+        sensor = self.resolve_input_sensor(sensor)
         modality = str(getattr(sensor, "modality", "s2") or "s2").lower()
         t = temporal_to_range(temporal)
 
@@ -625,17 +630,7 @@ class TerraFMBEmbedder(EmbedderBase):
             spatial, geo_roi = square_spatial(spatial)
 
         if modality == "s2":
-            raw = _fetch_collection_patch_chw(
-                provider,
-                spatial=spatial,
-                temporal=t,
-                collection="COPERNICUS/S2_SR_HARMONIZED",
-                bands=tuple(_S2_SR_12_BANDS),
-                scale_m=int(getattr(sensor, "scale_m", 10)),
-                cloudy_pct=int(getattr(sensor, "cloudy_pct", 30)),
-                composite=str(getattr(sensor, "composite", "median")),
-                fill_value=0.0,
-            )
+            raw = _fetch_s2_sr_12_chw(provider, spatial, t, sensor=sensor)
             return FetchResult(data=raw, meta=roi_fetch_meta(geo_roi) or {})
         elif modality == "s1":
             raw, meta = _fetch_s1_vvvh_raw_chw_with_meta(
@@ -671,19 +666,14 @@ class TerraFMBEmbedder(EmbedderBase):
         # square, or read from our own fetch_input below. Output cropped back to it.
         geo_roi = geo_roi_from_meta(fetch_meta)
 
-        # defaults / overrides (match your style: sensor carries overrides)
-        modality = getattr(sensor, "modality", "s2") if sensor else "s2"
-        modality = str(modality).lower()
-
-        # Extract sensor-level fetch params (used in metadata below)
-        scale_m = int(getattr(sensor, "scale_m", 10)) if sensor else 10
-        cloudy_pct = int(getattr(sensor, "cloudy_pct", 30)) if sensor else 30
-        composite = str(getattr(sensor, "composite", "median")) if sensor else "median"
-        use_float_linear = bool(getattr(sensor, "use_float_linear", True)) if sensor else True
-        s1_require_iw = bool(getattr(sensor, "s1_require_iw", True)) if sensor else True
-        s1_relax_iw_on_empty = (
-            bool(getattr(sensor, "s1_relax_iw_on_empty", True)) if sensor else True
-        )
+        ss = self.resolve_input_sensor(sensor)
+        modality = str(ss.modality or "s2").lower()
+        scale_m = int(ss.scale_m)
+        cloudy_pct = int(ss.cloudy_pct)
+        composite = str(ss.composite)
+        use_float_linear = bool(ss.use_float_linear)
+        s1_require_iw = bool(ss.s1_require_iw)
+        s1_relax_iw_on_empty = bool(ss.s1_relax_iw_on_empty)
 
         image_size = 224
         cache_dir = _resolve_terrafm_cache_dir(model_config)
@@ -718,12 +708,7 @@ class TerraFMBEmbedder(EmbedderBase):
                     provider,
                     spatial=spatial,
                     temporal=temporal,
-                    sensor=sensor
-                    or SensorSpec(
-                        collection="",
-                        bands=(),
-                        modality=modality,
-                    ),
+                    sensor=ss,
                 )
                 assert result is not None
                 input_chw = result.data
@@ -805,8 +790,8 @@ class TerraFMBEmbedder(EmbedderBase):
         if uses_provider:
             if modality == "s2":
                 sensor_meta = {
-                    "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                    "bands": tuple(_S2_SR_12_BANDS),
+                    "collection": ss.collection,
+                    "bands": tuple(ss.bands),
                     "scale_m": scale_m,
                     "cloudy_pct": cloudy_pct,
                     "composite": composite,
@@ -814,9 +799,7 @@ class TerraFMBEmbedder(EmbedderBase):
                 source = sensor_meta["collection"]
             elif modality == "s1":
                 sensor_meta = {
-                    "collection": (
-                        "COPERNICUS/S1_GRD_FLOAT" if use_float_linear else "COPERNICUS/S1_GRD"
-                    ),
+                    "collection": s1_collection_id(use_float_linear),
                     "bands": ("VV", "VH"),
                     "scale_m": scale_m,
                     "cloudy_pct": cloudy_pct,
@@ -885,15 +868,13 @@ class TerraFMBEmbedder(EmbedderBase):
 
         t = temporal_to_range(temporal)
 
-        modality = str(getattr(sensor, "modality", "s2") if sensor else "s2").lower()
-        scale_m = int(getattr(sensor, "scale_m", 10) if sensor else 10)
-        cloudy_pct = int(getattr(sensor, "cloudy_pct", 30) if sensor else 30)
-        composite = str(getattr(sensor, "composite", "median") if sensor else "median")
-        use_float_linear = bool(getattr(sensor, "use_float_linear", True)) if sensor else True
-        s1_require_iw = bool(getattr(sensor, "s1_require_iw", True)) if sensor else True
-        s1_relax_iw_on_empty = (
-            bool(getattr(sensor, "s1_relax_iw_on_empty", True)) if sensor else True
-        )
+        ss = self.resolve_input_sensor(sensor)
+        modality = str(ss.modality or "s2").lower()
+        scale_m = int(ss.scale_m)
+        composite = str(ss.composite)
+        use_float_linear = bool(ss.use_float_linear)
+        s1_require_iw = bool(ss.s1_require_iw)
+        s1_relax_iw_on_empty = bool(ss.s1_relax_iw_on_empty)
 
         n = len(spatials)
         prefetched_raw: list[np.ndarray | None] = [None] * n
@@ -904,16 +885,7 @@ class TerraFMBEmbedder(EmbedderBase):
             # (roi_window_geo) so from_inputs crops each output back to it.
             sq, geo_roi = square_spatial(spatials[i])
             if modality == "s2":
-                x_chw = _fetch_s2_sr_12_chw(
-                    provider,
-                    sq,
-                    t,
-                    scale_m=scale_m,
-                    cloudy_pct=cloudy_pct,
-                    composite=composite,
-                )
-                # get_embedding(input_chw=...) expects raw S2 SR in [0..10000]
-                raw = np.clip(x_chw * 10000.0, 0.0, 10000.0).astype(np.float32)
+                raw = _fetch_s2_sr_12_chw(provider, sq, t, sensor=ss)
                 return raw, roi_fetch_meta(geo_roi)
             if modality == "s1":
                 raw, fetch_meta = _fetch_s1_vvvh_raw_chw_with_meta(
@@ -982,15 +954,14 @@ class TerraFMBEmbedder(EmbedderBase):
         if uses_provider:
             self._get_provider(backend)
 
-        modality = str(getattr(sensor, "modality", "s2") if sensor else "s2").lower()
-        scale_m = int(getattr(sensor, "scale_m", 10) if sensor else 10)
-        cloudy_pct = int(getattr(sensor, "cloudy_pct", 30) if sensor else 30)
-        composite = str(getattr(sensor, "composite", "median") if sensor else "median")
-        use_float_linear = bool(getattr(sensor, "use_float_linear", True)) if sensor else True
-        s1_require_iw = bool(getattr(sensor, "s1_require_iw", True)) if sensor else True
-        s1_relax_iw_on_empty = (
-            bool(getattr(sensor, "s1_relax_iw_on_empty", True)) if sensor else True
-        )
+        ss = self.resolve_input_sensor(sensor)
+        modality = str(ss.modality or "s2").lower()
+        scale_m = int(ss.scale_m)
+        cloudy_pct = int(ss.cloudy_pct)
+        composite = str(ss.composite)
+        use_float_linear = bool(ss.use_float_linear)
+        s1_require_iw = bool(ss.s1_require_iw)
+        s1_relax_iw_on_empty = bool(ss.s1_relax_iw_on_empty)
 
         image_size = 224
         cache_dir = _resolve_terrafm_cache_dir(model_config)
@@ -1024,8 +995,8 @@ class TerraFMBEmbedder(EmbedderBase):
         source = None
         if uses_provider and modality == "s2":
             sensor_meta = {
-                "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                "bands": tuple(_S2_SR_12_BANDS),
+                "collection": ss.collection,
+                "bands": tuple(ss.bands),
                 "scale_m": scale_m,
                 "cloudy_pct": cloudy_pct,
                 "composite": composite,
@@ -1033,9 +1004,7 @@ class TerraFMBEmbedder(EmbedderBase):
             source = sensor_meta["collection"]
         elif uses_provider and modality == "s1":
             sensor_meta = {
-                "collection": (
-                    "COPERNICUS/S1_GRD_FLOAT" if use_float_linear else "COPERNICUS/S1_GRD"
-                ),
+                "collection": s1_collection_id(use_float_linear),
                 "bands": ("VV", "VH"),
                 "scale_m": scale_m,
                 "cloudy_pct": cloudy_pct,
