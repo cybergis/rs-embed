@@ -386,8 +386,8 @@ class SatMAEPPEmbedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 8
     DEFAULT_BATCH_CUDA = 32
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=("B4", "B3", "B2"),
         scale_m=10,
         cloudy_pct=30,
@@ -413,26 +413,21 @@ class SatMAEPPEmbedder(EmbedderBase):
             "backend": ["provider"],
             "model_id_default": self.DEFAULT_MODEL_ID,
             "image_size": self.DEFAULT_IMAGE_SIZE,
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             # SatMAE++ exposes two sensor configurations under one model name,
             # selected via ``modality=``: the default fMoW-RGB 3-band path and
             # the grouped-channel Sentinel-2 10-band path (formerly the standalone
             # ``satmaepp_s2_10b`` model).
             "modalities": {
                 "rgb": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
+                    **self.input_spec.describe_inputs(),
                     "defaults": {
                         "scale_m": self.input_spec.scale_m,
                         "cloudy_pct": self.input_spec.cloudy_pct,
                     },
                 },
                 "s2_10b": {
-                    "collection": s2.input_spec.collection,
-                    "bands": list(s2.input_spec.bands),
+                    **s2.input_spec.describe_inputs(),
                     "defaults": {
                         "scale_m": s2.input_spec.scale_m,
                         "cloudy_pct": s2.input_spec.cloudy_pct,

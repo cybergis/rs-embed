@@ -619,8 +619,8 @@ class AnySatEmbedder(EmbedderBase):
     DEFAULT_FRAMES = 8
     _allow_auto_backend = True
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_10_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -645,10 +645,7 @@ class AnySatEmbedder(EmbedderBase):
         return {
             "type": "on_the_fly",
             "backend": ["provider"],
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             "temporal": {"mode": "range"},
             "output": ["pooled", "grid"],
             "defaults": {

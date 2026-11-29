@@ -742,8 +742,8 @@ class OlmoEarthEmbedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 4
     DEFAULT_BATCH_CUDA = 16
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=_S2_BANDS_GEE,
         scale_m=_DEFAULT_SCALE_M,
         cloudy_pct=_DEFAULT_CLOUDY_PCT,
@@ -803,10 +803,7 @@ class OlmoEarthEmbedder(EmbedderBase):
             "backend": ["provider"],
             "input_bands": list(_S2_BANDS_GEE),
             "modalities": {
-                "s2": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
-                },
+                "s2": self.input_spec.describe_inputs(),
                 "s1": {
                     "collection": s1_collection_id(False),
                     "bands": list(_S1_BANDS_GEE),

@@ -1025,8 +1025,8 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 4
     DEFAULT_BATCH_CUDA = 16
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(PRITHVI_S2_BANDS_DST),
         scale_m=30,
         cloudy_pct=30,
@@ -1050,6 +1050,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             "type": "onthefly",
             "backend": ["provider"],
             "model_key_default": self.DEFAULT_MODEL_KEY,
+            "inputs": self.input_spec.describe_inputs(),
             "input_bands": PRITHVI_S2_BANDS_DST,
             "output": ["pooled", "grid"],
             "defaults": {

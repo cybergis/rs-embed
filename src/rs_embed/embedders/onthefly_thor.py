@@ -1019,8 +1019,8 @@ class THORBaseEmbedder(EmbedderBase):
     DEFAULT_IMAGE_SIZE = 288
     DEFAULT_FETCH_WORKERS = 8
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_SR_10_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -1066,10 +1066,7 @@ class THORBaseEmbedder(EmbedderBase):
             "type": "on_the_fly",
             "backend": ["provider"],
             "inputs": {
-                "s2_sr": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
-                },
+                "s2_sr": self.input_spec.describe_inputs(),
                 "s1": {
                     "collection": (
                         f"{s1_collection_id(True)} (default) or {s1_collection_id(False)}"
@@ -1078,10 +1075,7 @@ class THORBaseEmbedder(EmbedderBase):
                 },
             },
             "modalities": {
-                "s2": {
-                    "collection": self.input_spec.collection,
-                    "bands": tuple(self.input_spec.bands),
-                },
+                "s2": self.input_spec.describe_inputs(),
                 "s1": {
                     "collection": s1_collection_id(True),
                     "bands": tuple(_S1_VVVH_BANDS),

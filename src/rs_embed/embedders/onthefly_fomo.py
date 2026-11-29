@@ -568,8 +568,8 @@ class FoMoEmbedder(EmbedderBase):
     DEFAULT_NUM_CLASSES = 1000
     DEFAULT_FETCH_WORKERS = 8
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_SR_12_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -589,10 +589,7 @@ class FoMoEmbedder(EmbedderBase):
         return {
             "type": "on_the_fly",
             "backend": ["provider"],
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             "temporal": {"mode": "range"},
             "output": ["pooled", "grid"],
             "defaults": {

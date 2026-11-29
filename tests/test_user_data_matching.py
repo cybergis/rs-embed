@@ -20,6 +20,7 @@ from rs_embed.tools.user_data import (
 )
 
 S2 = "COPERNICUS/S2_SR_HARMONIZED"
+S2_L1C = "COPERNICUS/S2_HARMONIZED"
 _POINT = PointBuffer(lon=-88.2, lat=40.1, buffer_m=320)
 
 
@@ -92,6 +93,8 @@ def test_collection_aliases_resolve_and_full_ids_pass_through():
     assert normalize_collection_id("s1") == "COPERNICUS/S1_GRD"
     assert normalize_collection_id(S2) == S2
     assert normalize_collection_id("SOME/OTHER/COLLECTION") == "SOME/OTHER/COLLECTION"
+    assert normalize_collection_id("s2_l1c") == S2_L1C
+    assert normalize_collection_id("S2-TOA") == S2_L1C
 
 
 def test_canonical_band_names_resolve_aliases_and_case():
@@ -114,6 +117,15 @@ def test_omitted_bands_default_to_canonical_s2_order():
     assert resolve_declared_bands(data) == _S2_CANONICAL_12
     idx = match_user_data_to_sensor(data, _sensor(["B4", "B3", "B2"]), model_name="m")
     assert idx == (3, 2, 1)
+
+
+def test_omitted_bands_default_to_canonical_l1c_order_with_b10():
+    data = UserData(
+        data=np.zeros((13, 4, 4), dtype=np.float32),
+        collection="s2_l1c",
+        spatial=_POINT,
+    )
+    assert resolve_declared_bands(data) == _S2_CANONICAL_12[:10] + ("B10",) + _S2_CANONICAL_12[10:]
 
 
 def test_omitted_bands_with_wrong_channel_count_refuse():
@@ -205,8 +217,9 @@ def test_duplicate_user_bands_refuse():
 # ── value-range warning ────────────────────────────────────────────
 
 
-def test_normalized_looking_s2_values_warn():
-    data = _user_data(["B2", "B3"], fill=0.3)
+@pytest.mark.parametrize("collection", [S2, "s2_l1c"])
+def test_normalized_looking_s2_values_warn(collection):
+    data = _user_data(["B2", "B3"], collection=collection, fill=0.3)
     with pytest.warns(UserWarning, match="0..10000"):
         warn_on_suspicious_value_range(data)
 

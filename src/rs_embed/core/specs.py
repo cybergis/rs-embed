@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from .errors import SpecError
+from .products import collection_for_product, find_product, get_product
 
 
 @dataclass(frozen=True)
@@ -275,6 +276,11 @@ class ModelInputSpec:
     Normalization to model input range is the embedder's responsibility and
     must be applied in ``get_embedding()``.
 
+    Declare a spec with :meth:`from_product` (``ModelInputSpec.from_product(
+    "s2_l2a", bands=...)``) so the collection comes from the product registry
+    (:mod:`rs_embed.core.products`). A spec built from a collection id gets its
+    product from the registry when the collection is registered.
+
     Attributes
     ----------
     collection : str
@@ -298,6 +304,9 @@ class ModelInputSpec:
         Target spatial size for resize (``None`` = no resize at this layer).
     expected_channels : int or None
         Expected channel count for validation (``None`` = skip check).
+    product : str or None
+        Registered product the model was trained on (e.g. ``"s2_l2a"``);
+        ``None`` for a collection the registry does not know.
     """
 
     collection: str
@@ -310,6 +319,39 @@ class ModelInputSpec:
     n_frames: int | None = None
     image_size: int | None = None
     expected_channels: int | None = None
+    product: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.product is None:
+            found = find_product(self.collection)
+            if found is not None and self.collection in found.collections.values():
+                object.__setattr__(self, "product", found.id)
+            return
+        product = get_product(self.product)
+        if self.collection not in product.collections.values():
+            raise SpecError(
+                f"ModelInputSpec collection {self.collection!r} is not a collection of "
+                f"product {product.id!r} ({', '.join(product.collections.values())})."
+            )
+        object.__setattr__(self, "product", product.id)
+
+    @classmethod
+    def from_product(cls, product: str, *, bands: tuple[str, ...], **kwargs: Any) -> ModelInputSpec:
+        """Build a spec for a registered product; its collection comes from the registry."""
+        return cls(
+            collection=collection_for_product(product),
+            bands=tuple(bands),
+            product=get_product(product).id,
+            **kwargs,
+        )
+
+    def describe_inputs(self) -> dict[str, Any]:
+        """The product, collection and bands, for an embedder's ``describe()``."""
+        return {
+            "product": self.product,
+            "collection": self.collection,
+            "bands": list(self.bands),
+        }
 
     def to_sensor_spec(self) -> SensorSpec:
         """Derive a ``SensorSpec`` from this input contract.

@@ -479,8 +479,8 @@ class TerraFMBEmbedder(EmbedderBase):
 
     # Primary modality spec (S2 12-band). TerraFM also supports S1 VV/VH via
     # its custom fetch_input() override; this spec documents the default path.
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_SR_12_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -508,10 +508,7 @@ class TerraFMBEmbedder(EmbedderBase):
             "type": "on_the_fly",
             "backend": ["provider", "tensor"],
             "inputs": {
-                "s2_sr": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
-                },
+                "s2_sr": self.input_spec.describe_inputs(),
                 "s1": {
                     "collection": (
                         f"{s1_collection_id(True)} (default) or {s1_collection_id(False)}"
@@ -520,10 +517,7 @@ class TerraFMBEmbedder(EmbedderBase):
                 },
             },
             "modalities": {
-                "s2": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
-                },
+                "s2": self.input_spec.describe_inputs(),
                 "s1": {
                     "collection": s1_collection_id(True),
                     "bands": ["VV", "VH"],

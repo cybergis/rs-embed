@@ -611,8 +611,8 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
     DEFAULT_BATCH_CUDA = 64
     _allow_auto_backend = True
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=("B4", "B3", "B2"),
         scale_m=10,
         cloudy_pct=30,
@@ -649,10 +649,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
         return {
             "type": "on_the_fly",
             "backend": ["provider"],
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             "temporal": {"mode": "range"},
             "output": ["pooled", "grid"],
             "defaults": {

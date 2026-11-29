@@ -585,8 +585,8 @@ class AgriFMEmbedder(EmbedderBase):
     DEFAULT_FRAMES = 8
     DEFAULT_NORM = "agrifm_stats"
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_10_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -611,8 +611,7 @@ class AgriFMEmbedder(EmbedderBase):
             "type": "on_the_fly",
             "backend": ["provider"],
             "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
+                **self.input_spec.describe_inputs(),
                 "shape": "[T,10,H,W]",
             },
             "output": ["pooled", "grid"],

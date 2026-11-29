@@ -41,7 +41,7 @@ block-beta
 | Package | Responsibility |
 | --- | --- |
 | **`api.py`** | Public facade. Validates inputs, resolves defaults, delegates to pipelines. Contains no heavy execution logic. |
-| **`core/`** | Spec dataclasses (`SpatialSpec`, `TemporalSpec`, `OutputSpec`, ...), the model registry, validation rules, and shared error types. |
+| **`core/`** | Spec dataclasses (`SpatialSpec`, `TemporalSpec`, `OutputSpec`, ...), the model registry, the product registry (`products.py`: imagery products such as `s2_l2a` and `s2_l1c`, their aliases and collection ids), validation rules, and shared error types. |
 | **`embedders/`** | One module per model family. Each implements `EmbedderBase` and owns preprocessing, checkpoint loading, and forward inference. Vendored upstream code lives in `_vendor/`. |
 | **`providers/`** | Data access backends. `GEEProvider` fetches imagery from Google Earth Engine; `ProviderBase` defines the interface for future backends. `resolution.py` handles backend selection and provider lifecycle (auto-detection, caching, init kwargs). `fetch.py` provides satellite-specific fetch helpers (`fetch_collection_patch_chw`, `fetch_multiframe_patch_raw_tchw`, `fetch_s1_vvvh_raw_chw`, etc., plus `sensor_fetch_kwargs` to drive them from a resolved `SensorSpec` and `s1_collection_id` for the S1 collection a fetch uses) and normalization used by embedders. |
 | **`pipelines/`** | Orchestration: `BatchExporter` (export lifecycle), `InferenceEngine` (single/batch dispatch), `PrefetchManager` (IO), `CheckpointManager` (resume). |
@@ -155,7 +155,7 @@ classDiagram
 
 On-the-fly embedders typically:
 
-- Define `input_spec = ModelInputSpec(...)` or override `fetch_input()` for data retrieval
+- Define `input_spec = ModelInputSpec.from_product(...)` or override `fetch_input()` for data retrieval
 - Load a checkpoint (PyTorch weights) on first use
 - Implement preprocessing (band selection, normalization, resizing) in `get_embedding()`
 

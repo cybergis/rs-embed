@@ -520,8 +520,8 @@ class TerraMindEmbedder(EmbedderBase):
     _requires_square_input = True
     _fixed_input_bands = True
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_SR_12_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -549,16 +549,10 @@ class TerraMindEmbedder(EmbedderBase):
         return {
             "type": "on_the_fly",
             "backend": ["provider", "tensor"],
-            "inputs": {
-                "s2_sr": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
-                }
-            },
+            "inputs": {"s2_sr": self.input_spec.describe_inputs()},
             "modalities": {
                 "s2_l2a": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
+                    **self.input_spec.describe_inputs(),
                     "defaults": {"modality": self.DEFAULT_MODALITY},
                 }
             },

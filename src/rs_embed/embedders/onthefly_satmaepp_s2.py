@@ -607,8 +607,8 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
     _requires_square_input = True
     _fixed_input_bands = True
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_S2_SR_10_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -643,10 +643,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
             "backend": ["provider"],
             "model_id_default": self.DEFAULT_CKPT_REPO,
             "image_size": self.DEFAULT_IMAGE_SIZE,
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             "temporal": {"mode": "range"},
             "output": ["pooled", "grid"],
             "defaults": {

@@ -538,8 +538,8 @@ class ClayEmbedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 4
     DEFAULT_BATCH_CUDA = 32
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_CLAY_S2_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -564,8 +564,7 @@ class ClayEmbedder(EmbedderBase):
             "backend": ["provider", "tensor"],
             "inputs": {
                 "provider_default": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
+                    **self.input_spec.describe_inputs(),
                     "wavelengths_um": "Clay metadata.yaml sentinel-2-l2a values",
                 }
             },
