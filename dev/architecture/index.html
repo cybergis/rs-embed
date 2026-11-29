@@ -2407,7 +2407,7 @@ For adding a new model, see <a href="../extending/">Extending</a>.</p>
 </tr>
 <tr>
 <td><strong><code>core/</code></strong></td>
-<td>Spec dataclasses (<code>SpatialSpec</code>, <code>TemporalSpec</code>, <code>OutputSpec</code>, ...), the model registry, validation rules, and shared error types.</td>
+<td>Spec dataclasses (<code>SpatialSpec</code>, <code>TemporalSpec</code>, <code>OutputSpec</code>, ...), the model registry, the product registry (<code>products.py</code>: imagery products such as <code>s2_l2a</code> and <code>s2_l1c</code>, their aliases and collection ids), validation rules, and shared error types.</td>
 </tr>
 <tr>
 <td><strong><code>embedders/</code></strong></td>
@@ -2514,7 +2514,7 @@ For adding a new model, see <a href="../extending/">Extending</a>.</p>
     EmbedderBase &lt;|-- PrecomputedEmbedder</code></pre>
 <p>On-the-fly embedders typically:</p>
 <ul>
-<li>Define <code>input_spec = ModelInputSpec(...)</code> or override <code>fetch_input()</code> for data retrieval</li>
+<li>Define <code>input_spec = ModelInputSpec.from_product(...)</code> or override <code>fetch_input()</code> for data retrieval</li>
 <li>Load a checkpoint (PyTorch weights) on first use</li>
 <li>Implement preprocessing (band selection, normalization, resizing) in <code>get_embedding()</code></li>
 </ul>

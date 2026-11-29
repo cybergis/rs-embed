@@ -2982,7 +2982,7 @@
     style D fill:#e8f5e9,stroke:#2e7d32</code></pre>
 <p>Two fetch patterns:</p>
 <ul>
-<li><strong>Declarative</strong>: set <code>input_spec = ModelInputSpec(...)</code> on the embedder — the base <code>fetch_input()</code> handles provider fetch.</li>
+<li><strong>Declarative</strong>: set <code>input_spec = ModelInputSpec.from_product(...)</code> on the embedder — the base <code>fetch_input()</code> handles provider fetch.</li>
 <li><strong>Custom</strong>: override <code>fetch_input(...)</code> when you need fallback chains, multi-sensor routing, or fetch-time metadata.</li>
 </ul>
 <div class="admonition tip">
@@ -3011,12 +3011,13 @@ embedder never leaks provider internals.</p>
 <h3 id="path-1-declarative-fetch-via-input_spec">Path 1 — Declarative fetch via <code>input_spec</code><a class="headerlink" href="#path-1-declarative-fetch-via-input_spec" title="Permanent link">&para;</a></h3>
 <p>If your model uses a fixed collection and band set, declare <code>input_spec</code> as a class attribute.
 The base <code>fetch_input()</code> does the provider call for you — no code to write.</p>
+<p>Name the product the model takes as input (<code>"s2_l2a"</code>, <code>"s2_l1c"</code>, ...; see <code>rs_embed.core.products</code>) with <code>ModelInputSpec.from_product</code>; the collection id comes from the product registry, and <code>input_spec.product</code> reads the product back. <code>describe()</code> can report the input with <code>**self.input_spec.describe_inputs()</code> (product, collection and bands).</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.core.specs</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModelInputSpec</span>
 
 <span class="nd">@register</span><span class="p">(</span><span class="s2">"my_model_v1"</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">MyModelV1</span><span class="p">(</span><span class="n">EmbedderBase</span><span class="p">):</span>
-    <span class="n">input_spec</span> <span class="o">=</span> <span class="n">ModelInputSpec</span><span class="p">(</span>
-        <span class="n">collection</span><span class="o">=</span><span class="s2">"COPERNICUS/S2_SR_HARMONIZED"</span><span class="p">,</span>
+    <span class="n">input_spec</span> <span class="o">=</span> <span class="n">ModelInputSpec</span><span class="o">.</span><span class="n">from_product</span><span class="p">(</span>
+        <span class="s2">"s2_l2a"</span><span class="p">,</span>
         <span class="n">bands</span><span class="o">=</span><span class="p">(</span><span class="s2">"B2"</span><span class="p">,</span> <span class="s2">"B3"</span><span class="p">,</span> <span class="s2">"B4"</span><span class="p">,</span> <span class="s2">"B8"</span><span class="p">),</span>   <span class="c1"># BGRNIR</span>
         <span class="n">scale_m</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
         <span class="n">cloudy_pct</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span>
@@ -3054,7 +3055,7 @@ multi-sensor routing, Sentinel-1, fetch-time metadata, or any non-standard colle
 <p>The override must return a <code>FetchResult(data=array, meta=dict)</code> or <code>None</code> (falls back to
 generic provider fetch).  The <code>data</code> field is what the pipeline passes as <code>input_chw</code> to
 <code>get_embedding()</code>.</p>
-<p>Take the collection and bands from the sensor, never from a literal: resolve it with <code>self.resolve_input_sensor(sensor)</code> (the given sensor, else the model default) and pass <code>**sensor_fetch_kwargs(ss)</code> to the fetch helper. Use the same resolved sensor in <code>get_embedding()</code> and the batch methods, so the direct, batch and prefetch paths fetch the same data. Contract tests check this (<code>tests/test_collection_source_contract.py</code>, and a scan in <code>tests/test_conventions_contract.py</code> that allows collection ids only in <code>ModelInputSpec(collection=...)</code>).</p>
+<p>Take the collection and bands from the sensor, never from a literal: resolve it with <code>self.resolve_input_sensor(sensor)</code> (the given sensor, else the model default) and pass <code>**sensor_fetch_kwargs(ss)</code> to the fetch helper. Use the same resolved sensor in <code>get_embedding()</code> and the batch methods, so the direct, batch and prefetch paths fetch the same data. Contract tests check this (<code>tests/test_collection_source_contract.py</code>, and a scan in <code>tests/test_conventions_contract.py</code> that allows no collection ids in on-the-fly embedders).</p>
 <p>If the encoder takes a fixed band list by position, set <code>_fixed_input_bands = True</code>. <code>resolve_input_sensor</code> then refuses a sensor whose bands differ from <code>input_bands_for(sensor)</code> (by default <code>input_spec.bands</code>, compared in order after alias resolution, so <code>BLUE</code> matches <code>B2</code>; otherwise names are exact, since the fetch sends them as written) instead of letting them reach the encoder. An embedder that routes by <code>sensor.modality</code> overrides <code>input_bands_for</code> to return that modality's bands (Example D). The base <code>fetch_input</code> resolves a given sensor with <code>check_bands=False</code>, because the export plan may pass it a band union shared by several models; each model checks its own sensor when it embeds, and the API checks an explicit sensor before anything is fetched. An override of <code>resolve_input_sensor</code> validates the sensor and calls <code>super().resolve_input_sensor(sensor, check_bands=check_bands)</code>.</p>
 <h4 id="example-a-single-s2-frame-chw">Example A — Single S2 frame (CHW)<a class="headerlink" href="#example-a-single-s2-frame-chw" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.core.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchResult</span>
