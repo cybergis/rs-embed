@@ -2997,7 +2997,7 @@ and the base class returns a ready, authenticated, cached instance.</p>
 <pre class="mermaid"><code>flowchart TD
     A["EmbedderBase._get_provider(backend)"] --&gt; B["ProviderBase"]
     B --&gt; C["fetch_collection_patch_chw\n(CHW, single frame)"]
-    B --&gt; D["fetch_s2_multiframe_raw_tchw\n(TCHW, time series)"]
+    B --&gt; D["fetch_multiframe_patch_raw_tchw\n(TCHW, time series)"]
     B --&gt; E["fetch_s1_vvvh_raw_chw\n(CHW, Sentinel-1)"]
 
     style A fill:#fff3e0,stroke:#e65100
@@ -3054,21 +3054,19 @@ multi-sensor routing, Sentinel-1, fetch-time metadata, or any non-standard colle
 <p>The override must return a <code>FetchResult(data=array, meta=dict)</code> or <code>None</code> (falls back to
 generic provider fetch).  The <code>data</code> field is what the pipeline passes as <code>input_chw</code> to
 <code>get_embedding()</code>.</p>
+<p>Take the collection and bands from the sensor, never from a literal: resolve it with
+<code>self.resolve_input_sensor(sensor)</code> (the given sensor, else the model default) and pass
+<code>**sensor_fetch_kwargs(ss)</code> to the fetch helper. Use the same resolved sensor in
+<code>get_embedding()</code> and the batch methods, so the direct, batch and prefetch paths fetch
+the same data. A contract test (<code>tests/test_collection_source_contract.py</code>) checks this.</p>
 <h4 id="example-a-single-s2-frame-chw">Example A — Single S2 frame (CHW)<a class="headerlink" href="#example-a-single-s2-frame-chw" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.core.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchResult</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.providers.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">fetch_collection_patch_chw</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.providers.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">fetch_collection_patch_chw</span><span class="p">,</span> <span class="n">sensor_fetch_kwargs</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">fetch_input</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">provider</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">spatial</span><span class="p">,</span> <span class="n">temporal</span><span class="p">,</span> <span class="n">sensor</span><span class="p">):</span>
+    <span class="n">ss</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_input_sensor</span><span class="p">(</span><span class="n">sensor</span><span class="p">)</span>  <span class="c1"># collection + bands come from here</span>
     <span class="n">raw</span> <span class="o">=</span> <span class="n">fetch_collection_patch_chw</span><span class="p">(</span>
-        <span class="n">provider</span><span class="p">,</span>
-        <span class="n">spatial</span><span class="o">=</span><span class="n">spatial</span><span class="p">,</span>
-        <span class="n">temporal</span><span class="o">=</span><span class="n">temporal</span><span class="p">,</span>
-        <span class="n">collection</span><span class="o">=</span><span class="s2">"COPERNICUS/S2_SR_HARMONIZED"</span><span class="p">,</span>
-        <span class="n">bands</span><span class="o">=</span><span class="p">(</span><span class="s2">"B2"</span><span class="p">,</span> <span class="s2">"B3"</span><span class="p">,</span> <span class="s2">"B4"</span><span class="p">,</span> <span class="s2">"B8"</span><span class="p">),</span>
-        <span class="n">scale_m</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">sensor</span><span class="o">.</span><span class="n">scale_m</span><span class="p">),</span>
-        <span class="n">cloudy_pct</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">sensor</span><span class="o">.</span><span class="n">cloudy_pct</span><span class="p">),</span>
-        <span class="n">composite</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">sensor</span><span class="o">.</span><span class="n">composite</span><span class="p">),</span>
-        <span class="n">fill_value</span><span class="o">=</span><span class="nb">float</span><span class="p">(</span><span class="n">sensor</span><span class="o">.</span><span class="n">fill_value</span><span class="p">),</span>
+        <span class="n">provider</span><span class="p">,</span> <span class="n">spatial</span><span class="o">=</span><span class="n">spatial</span><span class="p">,</span> <span class="n">temporal</span><span class="o">=</span><span class="n">temporal</span><span class="p">,</span> <span class="o">**</span><span class="n">sensor_fetch_kwargs</span><span class="p">(</span><span class="n">ss</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="c1"># raw: float32 CHW in raw DN [0, 10000]</span>
     <span class="k">return</span> <span class="n">FetchResult</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="n">raw</span><span class="p">,</span> <span class="n">meta</span><span class="o">=</span><span class="p">{})</span>
@@ -3077,20 +3075,16 @@ generic provider fetch).  The <code>data</code> field is what the pipeline passe
 <p>Use this when the model expects multiple cloud-filtered frames over a date range.
 Pass <code>TemporalSpec.range(start, end)</code> from the caller; the provider selects the
 <code>n_frames</code> least-cloudy images within the window.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.providers.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">fetch_s2_multiframe_raw_tchw</span>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed.providers.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">fetch_multiframe_patch_raw_tchw</span><span class="p">,</span> <span class="n">sensor_fetch_kwargs</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">fetch_input</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">provider</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">spatial</span><span class="p">,</span> <span class="n">temporal</span><span class="p">,</span> <span class="n">sensor</span><span class="p">):</span>
-    <span class="n">raw_tchw</span> <span class="o">=</span> <span class="n">fetch_s2_multiframe_raw_tchw</span><span class="p">(</span>
+    <span class="n">ss</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_input_sensor</span><span class="p">(</span><span class="n">sensor</span><span class="p">)</span>
+    <span class="n">raw_tchw</span> <span class="o">=</span> <span class="n">fetch_multiframe_patch_raw_tchw</span><span class="p">(</span>
         <span class="n">provider</span><span class="p">,</span>
         <span class="n">spatial</span><span class="o">=</span><span class="n">spatial</span><span class="p">,</span>
         <span class="n">temporal</span><span class="o">=</span><span class="n">temporal</span><span class="p">,</span>          <span class="c1"># must be TemporalSpec.range(...)</span>
-        <span class="n">bands</span><span class="o">=</span><span class="p">(</span><span class="s2">"B2"</span><span class="p">,</span> <span class="s2">"B3"</span><span class="p">,</span> <span class="s2">"B4"</span><span class="p">,</span> <span class="s2">"B8A"</span><span class="p">,</span> <span class="s2">"B11"</span><span class="p">,</span> <span class="s2">"B12"</span><span class="p">),</span>
         <span class="n">n_frames</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span>                 <span class="c1"># how many frames to sample</span>
-        <span class="n">collection</span><span class="o">=</span><span class="s2">"COPERNICUS/S2_SR_HARMONIZED"</span><span class="p">,</span>
-        <span class="n">scale_m</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">sensor</span><span class="o">.</span><span class="n">scale_m</span><span class="p">),</span>
-        <span class="n">cloudy_pct</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">sensor</span><span class="o">.</span><span class="n">cloudy_pct</span><span class="p">),</span>
-        <span class="n">composite</span><span class="o">=</span><span class="s2">"median"</span><span class="p">,</span>
-        <span class="n">fill_value</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+        <span class="o">**</span><span class="n">sensor_fetch_kwargs</span><span class="p">(</span><span class="n">ss</span><span class="p">),</span>
     <span class="p">)</span>
     <span class="c1"># raw_tchw: float32 [T, C, H, W] in raw DN [0, 10000]</span>
     <span class="k">return</span> <span class="n">FetchResult</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="n">raw_tchw</span><span class="p">,</span> <span class="n">meta</span><span class="o">=</span><span class="p">{</span><span class="s2">"n_frames"</span><span class="p">:</span> <span class="n">raw_tchw</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]})</span>

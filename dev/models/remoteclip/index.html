@@ -1439,10 +1439,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#custom-checkpoint-via-sensorcollectionhf" class="md-nav__link">
+  <a href="#custom-checkpoint-via-model_config" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Custom checkpoint via sensor.collection="hf:..."
+        Custom checkpoint via model_config
       
     </span>
   </a>
@@ -2411,10 +2411,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#custom-checkpoint-via-sensorcollectionhf" class="md-nav__link">
+  <a href="#custom-checkpoint-via-model_config" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Custom checkpoint via sensor.collection="hf:..."
+        Custom checkpoint via model_config
       
     </span>
   </a>
@@ -2506,7 +2506,7 @@
 <p>In <code>rs-embed</code>, its most important characteristics are:</p>
 <ul>
 <li>RGB-only (<code>B4,B3,B2</code>) with a fixed <code>224×224</code> preprocessing path: see <a href="#input-contract">Input Contract</a></li>
-<li>checkpoint override goes through <code>sensor.collection="hf:&lt;repo&gt;"</code> rather than an environment variable: see <a href="#environment-variables-tuning-knobs">Environment Variables / Tuning Knobs</a></li>
+<li>checkpoint override goes through <code>model_config={"model_id": ...}</code> or <code>RS_EMBED_REMOTECLIP_ID</code>: see <a href="#environment-variables-tuning-knobs">Environment Variables / Tuning Knobs</a></li>
 <li><code>pooled</code> is the <strong>projected CLIP image embedding</strong> (<code>encode_image</code>, e.g. 512-d for the default ViT-B/32), identical across single / batch / tiled calls — not a token mean: see <a href="#output-semantics">Output Semantics</a></li>
 </ul>
 </div>
@@ -2551,8 +2551,8 @@
 </tbody>
 </table>
 <div class="admonition note">
-<p class="admonition-title">Checkpoint override via <code>sensor.collection</code></p>
-<p>Use <code>sensor.collection="hf:&lt;repo_or_path&gt;"</code> (e.g. <code>hf:MVRL/remote-clip-vit-base-patch32</code>) to swap in a different RemoteCLIP checkpoint — the <code>hf:</code> prefix is how this adapter distinguishes checkpoint overrides from regular provider collections.</p>
+<p class="admonition-title">Checkpoint override</p>
+<p>Pass <code>model_config={"model_id": "&lt;repo_or_path&gt;"}</code> (e.g. <code>MVRL/remote-clip-vit-base-patch32</code>) or set <code>RS_EMBED_REMOTECLIP_ID</code> to swap in a different RemoteCLIP checkpoint. <code>sensor.collection</code> always names the imagery to fetch; the former <code>sensor.collection="hf:&lt;id&gt;"</code> override was removed and now raises a <code>ModelError</code>.</p>
 </div>
 <hr />
 <h2 id="preprocessing-pipeline">Preprocessing Pipeline<a class="headerlink" href="#preprocessing-pipeline" title="Permanent link">&para;</a></h2>
@@ -2602,6 +2602,11 @@ wrapper transform).</p>
 </thead>
 <tbody>
 <tr>
+<td><code>RS_EMBED_REMOTECLIP_ID</code></td>
+<td>unset</td>
+<td>Checkpoint id (HF repo or local path); <code>model_config["model_id"]</code> takes precedence</td>
+</tr>
+<tr>
 <td><code>RS_EMBED_REMOTECLIP_FETCH_WORKERS</code></td>
 <td><code>8</code></td>
 <td>Provider prefetch worker count for batch APIs</td>
@@ -2620,7 +2625,7 @@ wrapper transform).</p>
 </table>
 <div class="admonition info">
 <p class="admonition-title">Checkpoint override</p>
-<p>Set <code>sensor.collection="hf:&lt;repo_or_local_path&gt;"</code> (not env-based in this adapter).</p>
+<p>Precedence: <code>model_config["model_id"]</code> &gt; <code>RS_EMBED_REMOTECLIP_ID</code> &gt; the default checkpoint.</p>
 </div>
 <hr />
 <h2 id="output-semantics">Output Semantics<a class="headerlink" href="#output-semantics" title="Permanent link">&para;</a></h2>
@@ -2639,20 +2644,14 @@ wrapper transform).</p>
     <span class="n">backend</span><span class="o">=</span><span class="s2">"auto"</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
-<h3 id="custom-checkpoint-via-sensorcollectionhf">Custom checkpoint via <code>sensor.collection="hf:..."</code><a class="headerlink" href="#custom-checkpoint-via-sensorcollectionhf" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_embedding</span><span class="p">,</span> <span class="n">PointBuffer</span><span class="p">,</span> <span class="n">TemporalSpec</span><span class="p">,</span> <span class="n">OutputSpec</span><span class="p">,</span> <span class="n">SensorSpec</span>
+<h3 id="custom-checkpoint-via-model_config">Custom checkpoint via <code>model_config</code><a class="headerlink" href="#custom-checkpoint-via-model_config" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_embedding</span><span class="p">,</span> <span class="n">PointBuffer</span><span class="p">,</span> <span class="n">TemporalSpec</span><span class="p">,</span> <span class="n">OutputSpec</span>
 
 <span class="n">emb</span> <span class="o">=</span> <span class="n">get_embedding</span><span class="p">(</span>
     <span class="s2">"remoteclip"</span><span class="p">,</span>
     <span class="n">spatial</span><span class="o">=</span><span class="n">PointBuffer</span><span class="p">(</span><span class="n">lon</span><span class="o">=</span><span class="mf">121.5</span><span class="p">,</span> <span class="n">lat</span><span class="o">=</span><span class="mf">31.2</span><span class="p">,</span> <span class="n">buffer_m</span><span class="o">=</span><span class="mi">2048</span><span class="p">),</span>
     <span class="n">temporal</span><span class="o">=</span><span class="n">TemporalSpec</span><span class="o">.</span><span class="n">range</span><span class="p">(</span><span class="s2">"2022-06-01"</span><span class="p">,</span> <span class="s2">"2022-09-01"</span><span class="p">),</span>
-    <span class="n">sensor</span><span class="o">=</span><span class="n">SensorSpec</span><span class="p">(</span>
-        <span class="n">collection</span><span class="o">=</span><span class="s2">"hf:MVRL/remote-clip-vit-base-patch32"</span><span class="p">,</span>
-        <span class="n">bands</span><span class="o">=</span><span class="p">(</span><span class="s2">"B4"</span><span class="p">,</span> <span class="s2">"B3"</span><span class="p">,</span> <span class="s2">"B2"</span><span class="p">),</span>
-        <span class="n">scale_m</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
-        <span class="n">cloudy_pct</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span>
-        <span class="n">composite</span><span class="o">=</span><span class="s2">"median"</span><span class="p">,</span>
-    <span class="p">),</span>
+    <span class="n">model_config</span><span class="o">=</span><span class="p">{</span><span class="s2">"model_id"</span><span class="p">:</span> <span class="s2">"MVRL/remote-clip-vit-base-patch32"</span><span class="p">},</span>
     <span class="n">output</span><span class="o">=</span><span class="n">OutputSpec</span><span class="o">.</span><span class="n">grid</span><span class="p">(),</span>
     <span class="n">backend</span><span class="o">=</span><span class="s2">"auto"</span><span class="p">,</span>
 <span class="p">)</span>
