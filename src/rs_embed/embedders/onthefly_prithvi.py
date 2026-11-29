@@ -24,6 +24,7 @@ from ..providers import ProviderBase
 from ..providers.fetch import (
     count_distinct_frames,
     frame_diversity_meta,
+    sensor_fetch_kwargs,
 )
 from ..providers.fetch import (
     fetch_collection_patch_chw as _fetch_collection_patch_chw,
@@ -452,10 +453,7 @@ def _fetch_s2_prithvi6_chw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
-    scale_m: int = 30,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
+    sensor: SensorSpec,
 ) -> np.ndarray:
     """Fetch an S2 6-band composite as raw SR DN, CHW float32 [6,H,W].
 
@@ -467,12 +465,7 @@ def _fetch_s2_prithvi6_chw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=tuple(PRITHVI_S2_BANDS_DST),
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
     return np.asarray(x_chw, dtype=np.float32)
 
@@ -482,11 +475,8 @@ def _fetch_s2_prithvi6_tchw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
+    sensor: SensorSpec,
     n_frames: int,
-    scale_m: int = 30,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
 ) -> np.ndarray:
     """Fetch an S2 6-band time series as raw float32 [T,6,H,W] in [0,10000].
 
@@ -497,13 +487,8 @@ def _fetch_s2_prithvi6_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        bands=PRITHVI_S2_BANDS_DST,
         n_frames=int(n_frames),
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
 
 
@@ -1027,6 +1012,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
     # ROI to a square of real imagery (base.fetch_input for the single-frame
     # path; the multi-frame fetch_input below for multi) and crop back to the ROI.
     _requires_square_input = True
+    _fixed_input_bands = True
     # The TL checkpoints condition on location coords derived from the request
     # geometry, so a request without a spatial must be refused.
     _requires_georef = True
@@ -1142,8 +1128,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         the env var, or the ``auto`` default decides — matching ``olmoearth`` /
         ``galileo``).
         """
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         cfg = {"temporal_mode": temporal_mode} if temporal_mode is not None else None
         if _effective_temporal_mode(cfg, t) != "multi":
@@ -1163,10 +1148,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             spatial=spatial,
             temporal=t,
             n_frames=n_frames,
-            scale_m=int(sensor.scale_m),
-            cloudy_pct=int(sensor.cloudy_pct),
-            composite=str(sensor.composite),
-            fill_value=float(sensor.fill_value),
+            sensor=sensor,
         )
         meta: dict[str, Any] = {
             "temporal_mode": "multi",
@@ -1212,8 +1194,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             raise ModelError("prithvi_eo_v2_s2_6b expects a provider backend (or 'auto').")
 
         # Defaults for Prithvi inputs
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)  # normalize to range
 
@@ -1265,10 +1246,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 provider,
                 spatial=spatial,
                 temporal=t,
-                scale_m=int(sensor.scale_m),
-                cloudy_pct=int(sensor.cloudy_pct),
-                composite=str(sensor.composite),
-                fill_value=float(sensor.fill_value),
+                sensor=sensor,
             )
         else:
             # input_chw expected to be raw S2 SR values (0..10000) in band order sensor.bands
@@ -1418,10 +1396,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 spatial=spatial,
                 temporal=t,
                 n_frames=requested,
-                scale_m=int(sensor.scale_m),
-                cloudy_pct=int(sensor.cloudy_pct),
-                composite=str(sensor.composite),
-                fill_value=float(sensor.fill_value),
+                sensor=sensor,
             )
             dates = list(_temporal_frame_midpoints(t, requested))
         else:
@@ -1521,8 +1496,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("prithvi_eo_v2_s2_6b expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
         multi = _effective_temporal_mode(model_config, t) == "multi"
@@ -1545,19 +1519,13 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     spatial=sq,
                     temporal=t,
                     n_frames=n_frames_req,
-                    scale_m=int(sensor.scale_m),
-                    cloudy_pct=int(sensor.cloudy_pct),
-                    composite=str(sensor.composite),
-                    fill_value=float(sensor.fill_value),
+                    sensor=sensor,
                 ).astype(np.float32)
             return _fetch_s2_prithvi6_chw(
                 provider,
                 spatial=sq,
                 temporal=t,
-                scale_m=int(sensor.scale_m),
-                cloudy_pct=int(sensor.cloudy_pct),
-                composite=str(sensor.composite),
-                fill_value=float(sensor.fill_value),
+                sensor=sensor,
             )
 
         # Square-fetch each ROI; the per-item ROI window rides in geo_rois and is
@@ -1605,8 +1573,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         if _roi_windows_geo is None and fetch_metas is not None:
             _roi_windows_geo = [(m or {}).get("roi_window_geo") for m in fetch_metas]
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
 

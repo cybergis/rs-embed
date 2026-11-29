@@ -22,6 +22,9 @@ from ..providers import ProviderBase
 from ..providers.fetch import (
     fetch_collection_patch_chw as _fetch_collection_patch_chw,
 )
+from ..providers.fetch import (
+    sensor_fetch_kwargs,
+)
 from ..tools.normalization import (
     coerce_single_input_chw,
 )
@@ -187,21 +190,13 @@ def _fetch_s2_sr_12_raw_chw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
+    sensor: SensorSpec,
 ) -> np.ndarray:
     raw = _fetch_collection_patch_chw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=tuple(_S2_SR_12_BANDS),
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
     return np.clip(raw, 0.0, 10000.0).astype(np.float32)
 
@@ -523,6 +518,7 @@ class TerraMindEmbedder(EmbedderBase):
     # ViT grid needs a square input → base.fetch_input enlarges a rectangular
     # ROI to a square of real imagery; the output grid is cropped back to the ROI.
     _requires_square_input = True
+    _fixed_input_bands = True
 
     input_spec = ModelInputSpec(
         collection="COPERNICUS/S2_SR_HARMONIZED",
@@ -561,8 +557,8 @@ class TerraMindEmbedder(EmbedderBase):
             },
             "modalities": {
                 "s2_l2a": {
-                    "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                    "bands": _S2_SR_12_BANDS,
+                    "collection": self.input_spec.collection,
+                    "bands": list(self.input_spec.bands),
                     "defaults": {"modality": self.DEFAULT_MODALITY},
                 }
             },
@@ -650,6 +646,7 @@ class TerraMindEmbedder(EmbedderBase):
         source = None
         sensor_meta = None
         temporal_used: TemporalSpec | None = None
+        ss = self.resolve_input_sensor(sensor)
 
         if backend_l == "tensor":
             if input_chw is None:
@@ -672,7 +669,6 @@ class TerraMindEmbedder(EmbedderBase):
             provider = self._get_provider(backend)
             t = temporal_to_range(temporal)
             temporal_used = t
-            ss = sensor or self._default_sensor()
 
             scale_m = int(getattr(ss, "scale_m", 10))
             cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
@@ -685,10 +681,7 @@ class TerraMindEmbedder(EmbedderBase):
                     provider,
                     spatial,
                     t,
-                    scale_m=scale_m,
-                    cloudy_pct=cloudy_pct,
-                    composite=composite,
-                    fill_value=fill_value,
+                    sensor=ss,
                 )
             else:
                 if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(_S2_SR_12_BANDS):
@@ -724,8 +717,8 @@ class TerraMindEmbedder(EmbedderBase):
             x_bchw = x_chw[None, ...].astype(np.float32)
 
             sensor_meta = {
-                "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                "bands": tuple(_S2_SR_12_BANDS),
+                "collection": ss.collection,
+                "bands": tuple(ss.bands),
                 "bands_terramind": tuple(_TERRAMIND_S2L2A_BANDS),
                 "scale_m": scale_m,
                 "cloudy_pct": cloudy_pct,
@@ -830,14 +823,9 @@ class TerraMindEmbedder(EmbedderBase):
                 "backend='tensor' batch inference requires get_embeddings_batch_from_inputs(...)."
             )
 
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
-
-        scale_m = int(getattr(ss, "scale_m", 10))
-        cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
-        composite = str(getattr(ss, "composite", "median"))
-        fill_value = float(getattr(ss, "fill_value", 0.0))
 
         # Square-fetch each ROI; the per-item ROI window rides in geo_rois and is
         # forwarded as _roi_windows_geo so each item's grid is cropped back to it.
@@ -847,10 +835,7 @@ class TerraMindEmbedder(EmbedderBase):
                 provider,
                 sq,
                 t,
-                scale_m=scale_m,
-                cloudy_pct=cloudy_pct,
-                composite=composite,
-                fill_value=fill_value,
+                sensor=ss,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )
@@ -900,17 +885,17 @@ class TerraMindEmbedder(EmbedderBase):
         fill_value = 0.0
         source = None
         sensor_meta = None
+        ss = self.resolve_input_sensor(sensor)
         if uses_provider:
             self._get_provider(backend)
             t = temporal_to_range(temporal)
-            ss = sensor or self._default_sensor()
             scale_m = int(getattr(ss, "scale_m", 10))
             cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
             composite = str(getattr(ss, "composite", "median"))
             fill_value = float(getattr(ss, "fill_value", 0.0))
             sensor_meta = {
-                "collection": "COPERNICUS/S2_SR_HARMONIZED",
-                "bands": tuple(_S2_SR_12_BANDS),
+                "collection": ss.collection,
+                "bands": tuple(ss.bands),
                 "bands_terramind": tuple(_TERRAMIND_S2L2A_BANDS),
                 "scale_m": scale_m,
                 "cloudy_pct": cloudy_pct,

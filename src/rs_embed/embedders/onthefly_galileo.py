@@ -25,6 +25,7 @@ from ..providers import ProviderBase
 from ..providers.fetch import (
     count_distinct_frames,
     frame_diversity_meta,
+    sensor_fetch_kwargs,
 )
 from ..providers.fetch import (
     fetch_multiframe_patch_raw_tchw as _fetch_multiframe_patch_raw_tchw,
@@ -146,23 +147,15 @@ def _fetch_s2_10_raw_tchw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
+    sensor: SensorSpec,
     n_frames: int = 8,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
 ) -> np.ndarray:
     raw = _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        bands=tuple(_S2_10_BANDS),
         n_frames=int(n_frames),
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
     return np.clip(raw, 0.0, 10000.0).astype(np.float32)
 
@@ -677,6 +670,7 @@ class GalileoEmbedder(EmbedderBase):
     # Square-input model: marks it for the API tiling path (its own fetch_input
     # squares the ROI for the single-input case and skips it when tiling).
     _requires_square_input = True
+    _fixed_input_bands = True
     DEFAULT_MODEL_SIZE = "nano"
     DEFAULT_PATCH = 8
     DEFAULT_IMAGE_SIZE = 64
@@ -791,7 +785,7 @@ class GalileoEmbedder(EmbedderBase):
         here, so the mode falls back to ``RS_EMBED_GALILEO_TEMPORAL_MODE`` /
         ``"auto"`` and ``RS_EMBED_GALILEO_FRAMES`` for a manual override.
         """
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         # Fetch-square: enlarge a rectangular ROI to a square of real imagery so
         # the encoder sees a square, in-distribution input; the ROI window rides
@@ -813,11 +807,8 @@ class GalileoEmbedder(EmbedderBase):
             provider,
             spatial,
             t,
+            sensor=ss,
             n_frames=n_frames,
-            scale_m=int(ss.scale_m),
-            cloudy_pct=int(ss.cloudy_pct),
-            composite=str(ss.composite),
-            fill_value=float(ss.fill_value),
         )
         meta = {**dict(sampling_meta), **(roi_fetch_meta(geo_roi) or {})}
         return FetchResult(data=raw_tchw, meta=meta)
@@ -838,7 +829,7 @@ class GalileoEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("galileo expects a provider backend (or 'auto').")
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         # Fetch-square ROI window: from the fetch when we fetch here, or carried in
         # fetch_meta when the API prefetched a square. Output is cropped back to it.
@@ -879,11 +870,8 @@ class GalileoEmbedder(EmbedderBase):
                 provider,
                 spatial,
                 t,
+                sensor=ss,
                 n_frames=n_frames,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
-                fill_value=float(ss.fill_value),
             )
         else:
             # Preserve a provided time series' own T; repeat a single CHW to the plan.
@@ -951,7 +939,7 @@ class GalileoEmbedder(EmbedderBase):
             source=ss.collection,
             sensor={
                 "collection": ss.collection,
-                "bands": tuple(_S2_10_BANDS),
+                "bands": tuple(ss.bands),
                 "scale_m": int(ss.scale_m),
                 "cloudy_pct": int(ss.cloudy_pct),
                 "composite": str(ss.composite),
@@ -1019,7 +1007,7 @@ class GalileoEmbedder(EmbedderBase):
             raise ModelError("galileo expects a provider backend (or 'auto').")
 
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
         # Window-adaptive frame count shared by all points (same window); warn once.
         n_frames, sampling_meta = _resolve_frame_plan(model_config, t)
@@ -1033,11 +1021,8 @@ class GalileoEmbedder(EmbedderBase):
                 provider,
                 sq,
                 t,
+                sensor=ss,
                 n_frames=n_frames,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
-                fill_value=float(ss.fill_value),
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

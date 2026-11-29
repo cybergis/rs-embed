@@ -137,13 +137,15 @@ def test_satmaepp_s2_batch_loads_once_and_batches_forward(monkeypatch):
 
     emb = SatMAEPPSentinel10Embedder()
     calls = {"fetch": 0, "load": 0, "forward_batch": 0}
+    sensors = []
 
     monkeypatch.setattr(emb, "_get_provider", lambda _backend: object())
     monkeypatch.setenv("RS_EMBED_SATMAEPP_S2_FETCH_WORKERS", "1")
     monkeypatch.setenv("RS_EMBED_SATMAEPP_S2_BATCH_SIZE", "2")
 
-    def _fake_fetch(*, provider, spatial, temporal, scale_m, cloudy_pct, composite, fill_value):
+    def _fake_fetch(*, provider, spatial, temporal, sensor):
         calls["fetch"] += 1
+        sensors.append(sensor)
         v = float(int(spatial.lon) + 30)
         return np.full((10, 8, 8), v, dtype=np.float32)
 
@@ -186,6 +188,8 @@ def test_satmaepp_s2_batch_loads_once_and_batches_forward(monkeypatch):
     assert calls["load"] == 1
     assert calls["forward_batch"] == 3  # ceil(5 / batch_size=2)
     assert [float(e.data[0]) for e in out] == [30.0, 31.0, 32.0, 33.0, 34.0]
+    # Every fetch got the model's resolved default sensor.
+    assert set(sensors) == {emb.resolve_input_sensor(None)}
 
 
 def test_dofa_auto_uses_cached_provider_path(monkeypatch):

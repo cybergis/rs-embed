@@ -10,7 +10,8 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 
 ### Added
 
-- **`providers.fetch.sensor_fetch_kwargs(sensor)`** turns a resolved `SensorSpec` into fetch keyword arguments, and **`EmbedderBase.resolve_input_sensor(sensor)`** returns the sensor every fetch path of an embedder uses (the given one, else the model default). Custom `fetch_input` overrides should use both instead of collection literals.
+- **`providers.fetch.sensor_fetch_kwargs(sensor)`** turns a resolved `SensorSpec` into fetch keyword arguments, and **`EmbedderBase.resolve_input_sensor(sensor, *, check_bands=True)`** returns the sensor every fetch path of an embedder uses (the given one, else the model default); an override validates the sensor and passes `check_bands` on to `super()`. Custom `fetch_input` overrides should use both instead of collection literals.
+- **`EmbedderBase._fixed_input_bands` and `input_bands_for(sensor)`** let an embedder whose encoder takes a fixed band list refuse a sensor with other bands; `providers.fetch.s1_collection_id(use_float_linear)` names the S1 collection a provider fetches.
 
 ### Changed
 
@@ -18,6 +19,7 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 - **`galileo` normalizes S2 the way Galileo was pretrained, by default.** `RS_EMBED_GALILEO_NORM` now defaults to `official_stats` instead of `none`, which passed raw SR (`0..10000`) to the encoder. `official_stats` also had the wrong formula: it now computes `(x - (mean - 2·std)) / (4·std)` per S2 band, as upstream `train.py` does, instead of `(x - mean) / std`. `galileo` embeddings change: re-export earlier `galileo` results.
 - **`prithvi` standardizes S2 the way Prithvi-EO-2.0 was pretrained.** Each band is now standardized with the pretraining mean/std from the model's `config.json` (`(DN - mean) / std`, no clipping) instead of `/10000` clipped to `[0, 1]`, and nodata pixels and padding are set to `0.0001` as upstream `inference.py` does. `prithvi` embeddings change: re-export earlier `prithvi` results.
 - **`agrifm` feeds bands in AgriFM's own order.** AgriFM takes the 10 m bands first (`B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12`), and its normalization statistics follow that order; rs-embed fed `B2..B12` in wavelength order, so channels 3–6 got the wrong bands and the wrong mean/std. `UserData` declarations are reordered automatically; raw `input_chw` arrays must now use the new order. `agrifm` embeddings change: re-export earlier `agrifm` results.
+- **Models with a fixed band list refuse a sensor with other bands.** `agrifm`, `anysat`, `fomo`, `galileo`, `olmoearth`, `prithvi`, `terrafm`, `terramind` and `thor` raise a `ModelError` naming their bands when a `SensorSpec` lists other bands or another order (aliases such as `BLUE` = `B2` match), before anything is fetched; before, depending on the path, they ignored the sensor's bands or fed them to the encoder. `satmaepp` (`s2_10b`) already refused them and now accepts aliases. To change only how bands are fetched, pass `fetch=FetchSpec(...)`.
 - **`anysat` standardizes S2 with fixed statistics by default.** AnySat standardizes each dataset with fixed per-band statistics, but rs-embed z-scored every tile against its own mean/std, which erased brightness and spectral differences between tiles. `RS_EMBED_ANYSAT_NORM` now defaults to `global_l2a_stats` (Clay v1.5's published global S2 L2A statistics); `treesatai_stats` uses the TreeSatAI-TS statistics upstream publishes, and `per_tile_zscore` gives the previous behavior. `anysat` embeddings change: re-export earlier `anysat` results.
 
 ### Removed
@@ -27,7 +29,8 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 
 ### Fixed
 
-- **`remoteclip`, `satmae`, `satmaepp` (RGB), `scalemae` and `wildsat` fetch the collection and bands of the resolved sensor on every path.** Their direct and batch paths used to fetch `COPERNICUS/S2_SR_HARMONIZED` B4/B3/B2 regardless of a passed `SensorSpec`, while the tiled and export paths honored it, and `remoteclip` recorded the hardcoded collection in its meta even for other inputs. Default calls fetch the same pixels as before.
+- **On-the-fly models fetch the collection and bands of the resolved sensor on every path.** The direct and batch paths of `agrifm`, `anysat`, `fomo`, `galileo`, `prithvi`, `remoteclip`, `satmae`, `satmaepp`, `scalemae`, `terrafm`, `terramind`, `thor` and `wildsat` fetched `COPERNICUS/S2_SR_HARMONIZED` regardless of a passed `SensorSpec`, while the tiled and export paths honored it, and several recorded that collection in their meta even for other inputs. `clay` and `dofa` now honor `sensor.fill_value` on the direct path too, and `olmoearth` and `thor` record the S1 collection actually fetched. Default calls fetch the same pixels as before.
+- **`terrafm` batches fetch raw S2 values like its other paths.** `get_embeddings_batch` clipped S2 at 10000 and round-tripped it through `/10000` in float32, so it could differ from `get_embedding` and exports; it also failed for a `SensorSpec` without `modality`.
 
 ## [0.4.0] — 2026-11-01
 

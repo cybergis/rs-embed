@@ -558,6 +558,7 @@ class FoMoEmbedder(EmbedderBase):
     # FoMo needs a square token grid → base.fetch_input enlarges a rectangular
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
+    _fixed_input_bands = True
     DEFAULT_IMAGE_SIZE = 64
     DEFAULT_PATCH = 16
     DEFAULT_DIM = 768
@@ -642,7 +643,7 @@ class FoMoEmbedder(EmbedderBase):
         if not is_provider_backend(backend_l, allow_auto=True):
             raise ModelError("fomo expects a provider backend (or 'auto').")
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
         # when the API prefetched a square. Output is cropped back to it.
@@ -668,10 +669,7 @@ class FoMoEmbedder(EmbedderBase):
                 self._get_provider(backend_l),
                 spatial,
                 t,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
-                fill_value=float(ss.fill_value),
+                sensor=ss,
             )
         else:
             raw = np.asarray(input_chw, dtype=np.float32)
@@ -727,7 +725,7 @@ class FoMoEmbedder(EmbedderBase):
             source=ss.collection,
             sensor={
                 "collection": ss.collection,
-                "bands": tuple(_S2_SR_12_BANDS),
+                "bands": tuple(ss.bands),
                 "scale_m": int(ss.scale_m),
                 "cloudy_pct": int(ss.cloudy_pct),
                 "composite": str(ss.composite),
@@ -788,7 +786,7 @@ class FoMoEmbedder(EmbedderBase):
         if not is_provider_backend(backend_l, allow_auto=True):
             raise ModelError("fomo expects a provider backend (or 'auto').")
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
 
         image_size = int(os.environ.get("RS_EMBED_FOMO_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -869,7 +867,7 @@ class FoMoEmbedder(EmbedderBase):
                 source=ss.collection,
                 sensor={
                     "collection": ss.collection,
-                    "bands": tuple(_S2_SR_12_BANDS),
+                    "bands": tuple(ss.bands),
                     "scale_m": int(ss.scale_m),
                     "cloudy_pct": int(ss.cloudy_pct),
                     "composite": str(ss.composite),
@@ -926,7 +924,7 @@ class FoMoEmbedder(EmbedderBase):
             raise ModelError("fomo expects a provider backend (or 'auto').")
 
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend_l)
 
         raws, geo_rois = square_fetch_batch(
@@ -935,10 +933,7 @@ class FoMoEmbedder(EmbedderBase):
                 provider,
                 sq,
                 t,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
-                fill_value=float(ss.fill_value),
+                sensor=ss,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

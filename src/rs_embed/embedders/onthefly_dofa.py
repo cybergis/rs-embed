@@ -832,20 +832,14 @@ class DOFAEmbedder(EmbedderBase):
             t = temporal_to_range(temporal)
             temporal_used = t  # meta must record the window the data came from
 
-            # overrides
-            collection = (
-                getattr(sensor, "collection", "COPERNICUS/S2_SR_HARMONIZED")
-                if sensor
-                else "COPERNICUS/S2_SR_HARMONIZED"
-            )
-            bands = (
-                list(getattr(sensor, "bands", _DOFA_S2_BANDS)) if sensor else list(_DOFA_S2_BANDS)
-            )
-            scale_m = int(getattr(sensor, "scale_m", 10)) if sensor else 10
-            cloudy_pct = int(getattr(sensor, "cloudy_pct", 30)) if sensor else 30
-            composite = str(getattr(sensor, "composite", "median")) if sensor else "median"
+            ss = self.resolve_input_sensor(sensor)
+            collection = str(ss.collection)
+            bands = list(ss.bands)
+            scale_m = int(ss.scale_m)
+            cloudy_pct = int(ss.cloudy_pct)
+            composite = str(ss.composite)
 
-            wavelengths_um = getattr(sensor, "wavelengths", None) if sensor else None
+            wavelengths_um = getattr(ss, "wavelengths", None)
             if wavelengths_um is None:
                 wavelengths_um = _infer_wavelengths_um(bands)
             if wavelengths_um is None:
@@ -865,7 +859,7 @@ class DOFAEmbedder(EmbedderBase):
                     scale_m=scale_m,
                     cloudy_pct=cloudy_pct,
                     composite=composite,
-                    default_value=0.0,
+                    default_value=float(ss.fill_value),
                 )
             else:
                 # input_chw expected to be raw SR values (0..10000) in band order `bands`
@@ -889,7 +883,7 @@ class DOFAEmbedder(EmbedderBase):
                 name="provider_multiband_sr_raw_chw",
                 expected_channels=len(bands),
                 value_range=(0.0, 10000.0),
-                fill_value=0.0,
+                fill_value=float(ss.fill_value),
                 meta=check_meta,
             )
             if report is not None and (not report.get("ok", True)) and checks_should_raise(sensor):
@@ -980,12 +974,12 @@ class DOFAEmbedder(EmbedderBase):
         provider = self._get_provider(backend)
         t = temporal_to_range(temporal)
 
-        ss = sensor or self._default_sensor()
-        collection = str(getattr(ss, "collection", "COPERNICUS/S2_SR_HARMONIZED"))
-        bands = list(getattr(ss, "bands", _DOFA_S2_BANDS))
-        scale_m = int(getattr(ss, "scale_m", 10))
-        cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
-        composite = str(getattr(ss, "composite", "median"))
+        ss = self.resolve_input_sensor(sensor)
+        collection = str(ss.collection)
+        bands = list(ss.bands)
+        scale_m = int(ss.scale_m)
+        cloudy_pct = int(ss.cloudy_pct)
+        composite = str(ss.composite)
 
         # Square-fetch each ROI; the per-item ROI window rides in geo_rois and is
         # forwarded as _roi_windows_geo so the per-item output is cropped back.
@@ -1001,7 +995,7 @@ class DOFAEmbedder(EmbedderBase):
                     scale_m=scale_m,
                     cloudy_pct=cloudy_pct,
                     composite=composite,
-                    default_value=0.0,
+                    default_value=float(ss.fill_value),
                 )[0],
                 0.0,
                 10000.0,
@@ -1065,9 +1059,9 @@ class DOFAEmbedder(EmbedderBase):
         self._get_provider(backend)
         t = temporal_to_range(temporal)
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         variant = _resolve_dofa_variant(model_config=model_config)
-        bands = list(getattr(ss, "bands", _DOFA_S2_BANDS))
+        bands = list(ss.bands)
         wavelengths_um = getattr(ss, "wavelengths", None)
         if wavelengths_um is None:
             wavelengths_um = _infer_wavelengths_um(bands)

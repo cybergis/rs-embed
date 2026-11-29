@@ -631,7 +631,9 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
         model_config_batch_inputs=True,
     )
 
-    def resolve_input_sensor(self, sensor: SensorSpec | None) -> SensorSpec:
+    def resolve_input_sensor(
+        self, sensor: SensorSpec | None, *, check_bands: bool = True
+    ) -> SensorSpec:
         # ``sensor.collection`` names the imagery to fetch; the removed
         # ``hf:<id>`` overload would reach the provider as a collection name.
         if sensor is not None and str(sensor.collection).startswith("hf:"):
@@ -641,7 +643,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                 f"pass model_config={{'model_id': '{ckpt}'}} (or set RS_EMBED_REMOTECLIP_ID) "
                 "and leave the sensor's collection as the imagery source."
             )
-        return super().resolve_input_sensor(sensor)
+        return super().resolve_input_sensor(sensor, check_bands=check_bands)
 
     def describe(self) -> dict[str, Any]:
         return {

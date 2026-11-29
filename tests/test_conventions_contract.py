@@ -13,7 +13,9 @@ loudly during development instead of accruing silently:
    go down — extracting the shared function is the fix, not documenting
    the duplication;
 5. on-the-fly embedders pool an ROI through ``shape.pool_for_output`` and
-   crop grids through ``shape.crop_grid_for_output``, never by hand.
+   crop grids through ``shape.crop_grid_for_output``, never by hand;
+6. on-the-fly embedders name a collection only in their ``ModelInputSpec``;
+   fetches, meta and ``describe()`` take it from the sensor or the spec.
 """
 
 from __future__ import annotations
@@ -39,9 +41,8 @@ _GENERIC_LAYER_FILES = sorted(
 ) + [SRC / "api.py", SRC / "model.py", SRC / "load.py"]
 
 
-def _code_string_literals(path: Path) -> list[tuple[int, str]]:
-    """All string constants in *path*, excluding docstrings."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+def _code_string_nodes(tree: ast.AST) -> list[ast.Constant]:
+    """All string constants in *tree*, excluding docstrings."""
     docstrings: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -53,15 +54,19 @@ def _code_string_literals(path: Path) -> list[tuple[int, str]]:
                 and isinstance(body[0].value.value, str)
             ):
                 docstrings.add(id(body[0].value))
-    out: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in docstrings
-        ):
-            out.append((node.lineno, node.value))
-    return out
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+    ]
+
+
+def _code_string_literals(path: Path) -> list[tuple[int, str]]:
+    """All string constants in *path*, excluding docstrings."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [(node.lineno, node.value) for node in _code_string_nodes(tree)]
 
 
 def test_generic_layers_contain_no_model_name_literals():
@@ -135,6 +140,54 @@ def test_onthefly_embedders_pool_the_roi_via_the_shared_helper():
     assert not offenders, (
         "Pool an ROI with shape.pool_for_output and crop grids with "
         f"shape.crop_grid_for_output instead of crop_grid_to_roi / roi_token_box: {offenders}"
+    )
+
+
+# ── collection ids live in input declarations ─────────────────────
+
+_COLLECTION_ID = re.compile(r"^(COPERNICUS|LANDSAT|MODIS|NASA|USGS|GOOGLE)/")
+# satvision_toa picks among several MODIS products with fallbacks of its own;
+# those collection constants are its product list, not a fetch shortcut.
+_OWN_COLLECTION_ROUTING = {"onthefly_satvision_toa.py"}
+
+
+def _declared_collection_ids(tree: ast.AST) -> set[int]:
+    """ids of the constants passed as ``collection=`` to ``ModelInputSpec``."""
+    declared: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name != "ModelInputSpec":
+            continue
+        for kw in node.keywords:
+            if kw.arg == "collection" and isinstance(kw.value, ast.Constant):
+                declared.add(id(kw.value))
+    return declared
+
+
+def test_onthefly_embedders_name_collections_only_in_input_specs():
+    """A collection id written into a fetch call, a meta dict or ``describe()``
+    drifts from the one the sensor carries: the direct path then fetches other
+    data than the prefetch/export path, and meta and cache keys record the
+    wrong collection. Fetches take ``**sensor_fetch_kwargs(sensor)``; meta and
+    ``describe()`` read the resolved sensor or ``input_spec``.
+    """
+    offenders = []
+    for path in sorted((SRC / "embedders").glob("onthefly_*.py")):
+        if path.name in _OWN_COLLECTION_ROUTING:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        declared = _declared_collection_ids(tree)
+        offenders += [
+            f"{path.name}:{node.lineno}: {node.value!r}"
+            for node in _code_string_nodes(tree)
+            if _COLLECTION_ID.match(node.value) and id(node) not in declared
+        ]
+    assert not offenders, (
+        "Collection ids belong in ModelInputSpec(collection=...); take them from the "
+        f"resolved sensor or input_spec elsewhere: {offenders}"
     )
 
 

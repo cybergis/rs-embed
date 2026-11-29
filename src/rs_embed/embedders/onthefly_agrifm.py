@@ -28,6 +28,7 @@ from ..providers import ProviderBase
 from ..providers.fetch import (
     count_distinct_frames,
     frame_diversity_meta,
+    sensor_fetch_kwargs,
 )
 from ..providers.fetch import (
     fetch_multiframe_patch_raw_tchw as _fetch_multiframe_patch_raw_tchw,
@@ -515,23 +516,15 @@ def _fetch_s2_10_raw_tchw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
+    sensor: SensorSpec,
     n_frames: int = 8,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
 ) -> np.ndarray:
     return _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        bands=tuple(_S2_10_BANDS),
         n_frames=int(n_frames),
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        scale_m=int(scale_m),
-        cloudy_pct=int(cloudy_pct),
-        composite=str(composite),
-        fill_value=float(fill_value),
+        **sensor_fetch_kwargs(sensor),
     )
 
 
@@ -586,6 +579,7 @@ class AgriFMEmbedder(EmbedderBase):
     # AgriFM needs a square token grid → base.fetch_input enlarges a rectangular
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
+    _fixed_input_bands = True
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_IMAGE_SIZE = 224
     DEFAULT_FRAMES = 8
@@ -664,8 +658,7 @@ class AgriFMEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("agrifm expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
         # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
@@ -687,11 +680,8 @@ class AgriFMEmbedder(EmbedderBase):
                 self._get_provider(backend),
                 spatial,
                 t,
+                sensor=sensor,
                 n_frames=n_frames,
-                scale_m=int(sensor.scale_m),
-                cloudy_pct=int(sensor.cloudy_pct),
-                composite=str(sensor.composite),
-                fill_value=float(sensor.fill_value),
             )
         else:
             raw = np.asarray(input_chw, dtype=np.float32)
@@ -832,8 +822,7 @@ class AgriFMEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("agrifm expects a provider backend (or 'auto').")
 
-        if sensor is None:
-            sensor = self._default_sensor()
+        sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
         n_frames = max(1, int(os.environ.get("RS_EMBED_AGRIFM_FRAMES", str(self.DEFAULT_FRAMES))))
@@ -846,11 +835,8 @@ class AgriFMEmbedder(EmbedderBase):
                 provider,
                 sq,
                 t,
+                sensor=sensor,
                 n_frames=n_frames,
-                scale_m=int(sensor.scale_m),
-                cloudy_pct=int(sensor.cloudy_pct),
-                composite=str(sensor.composite),
-                fill_value=float(sensor.fill_value),
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

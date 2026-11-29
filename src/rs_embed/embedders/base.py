@@ -11,6 +11,7 @@ from ..core.specs import ModelInputSpec, OutputSpec, SensorSpec, SpatialSpec, Te
 from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
 from ..tools.spatial import FULL_WINDOW, square_spatial
+from .shared import require_sensor_bands
 
 
 def _method_accepts_parameter(obj: Any, method_name: str, param_name: str) -> bool:
@@ -58,6 +59,10 @@ class EmbedderBase:
     # encodings derived from ``spatial``); requests without a spatial (such as
     # ungeoreferenced user-provided data) must be refused, never fabricated.
     _requires_georef: bool = False
+    # The encoder takes a fixed band list, by position (``input_bands_for``):
+    # ``resolve_input_sensor`` refuses a sensor with other bands instead of
+    # letting them reach the encoder.
+    _fixed_input_bands: bool = False
 
     def __init__(self) -> None:
         self._providers: dict[str, ProviderBase] = {}
@@ -95,25 +100,41 @@ class EmbedderBase:
         """
         return self.input_spec is not None or type(self).fetch_input is not EmbedderBase.fetch_input
 
-    def resolve_input_sensor(self, sensor: SensorSpec | None) -> SensorSpec:
+    def resolve_input_sensor(
+        self, sensor: SensorSpec | None, *, check_bands: bool = True
+    ) -> SensorSpec:
         """Return the sensor that every fetch path of this embedder uses.
 
         A given ``sensor`` (the API resolves user overrides into it) is used
         as is. Without one, the model's default applies: ``_default_sensor()``
         when the embedder defines it, else ``input_spec.to_sensor_spec()``.
         Fetch helpers take the collection and bands from this sensor, so the
-        direct, batch and prefetch paths fetch the same data.
+        direct, batch and prefetch paths fetch the same data. With
+        ``_fixed_input_bands`` and ``check_bands``, a given sensor must carry
+        ``input_bands_for``. Overrides validate the sensor and call ``super()``.
         """
-        if sensor is not None:
-            return sensor
-        default_sensor = getattr(self, "_default_sensor", None)
-        if callable(default_sensor):
-            return default_sensor()
+        if sensor is None:
+            default_sensor = getattr(self, "_default_sensor", None)
+            if callable(default_sensor):
+                return default_sensor()
+            if self.input_spec is None:
+                raise ModelError(
+                    f"{type(self).__name__} has no input_spec to derive a default sensor from."
+                )
+            return self.input_spec.to_sensor_spec()
+        if check_bands and self._fixed_input_bands:
+            require_sensor_bands(sensor, self.input_bands_for(sensor), model=self.model_name)
+        return sensor
+
+    def input_bands_for(self, sensor: SensorSpec) -> tuple[str, ...]:
+        """The bands, in order, that the encoder takes for ``sensor``.
+
+        Embedders with one input modality take ``input_spec.bands``; embedders
+        that route by ``sensor.modality`` return that modality's bands.
+        """
         if self.input_spec is None:
-            raise ModelError(
-                f"{type(self).__name__} has no input_spec to derive a default sensor from."
-            )
-        return self.input_spec.to_sensor_spec()
+            raise ModelError(f"{type(self).__name__} has no input_spec bands.")
+        return tuple(self.input_spec.bands)
 
     def fetch_input(
         self,
@@ -177,7 +198,10 @@ class EmbedderBase:
 
         # API-side prefetch must honor the resolved SensorSpec so tile/auto
         # input prep uses the same fetch overrides as the direct embedder path.
-        fetch_sensor = self.resolve_input_sensor(sensor)
+        # The bands are not checked here: the export plan may pass a band union
+        # shared by several models (providers.prefetch_plan), and each model
+        # checks its own sensor when it embeds.
+        fetch_sensor = self.resolve_input_sensor(sensor, check_bands=False)
 
         from ..providers.fetch import (
             fetch_collection_patch_chw,

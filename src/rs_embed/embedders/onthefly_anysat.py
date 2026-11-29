@@ -24,6 +24,7 @@ from ..providers import ProviderBase
 from ..providers.fetch import (
     count_distinct_frames,
     frame_diversity_meta,
+    sensor_fetch_kwargs,
 )
 from ..providers.fetch import (
     fetch_multiframe_patch_raw_tchw as _fetch_multiframe_patch_raw_tchw,
@@ -321,23 +322,15 @@ def _fetch_s2_10_raw_tchw(
     spatial: SpatialSpec,
     temporal: TemporalSpec,
     *,
+    sensor: SensorSpec,
     n_frames: int = 8,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-    fill_value: float = 0.0,
 ) -> np.ndarray:
     raw = _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        bands=tuple(_S2_10_BANDS),
         n_frames=int(n_frames),
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        scale_m=scale_m,
-        cloudy_pct=cloudy_pct,
-        composite=composite,
-        fill_value=fill_value,
+        **sensor_fetch_kwargs(sensor),
     )
     return np.clip(raw, 0.0, 10000.0).astype(np.float32)
 
@@ -621,6 +614,7 @@ class AnySatEmbedder(EmbedderBase):
     # AnySat needs a square token grid → base.fetch_input enlarges a rectangular
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
+    _fixed_input_bands = True
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_FRAMES = 8
     _allow_auto_backend = True
@@ -734,7 +728,7 @@ class AnySatEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("anysat expects a provider backend (or 'auto').")
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
         # when the API prefetched a square. The output grid is cropped back to it.
@@ -760,11 +754,8 @@ class AnySatEmbedder(EmbedderBase):
                 provider,
                 spatial,
                 t,
+                sensor=ss,
                 n_frames=n_frames,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
-                fill_value=float(ss.fill_value),
             )
         else:
             # Preserve a provided time series' own T (the prefetch may have
@@ -840,7 +831,7 @@ class AnySatEmbedder(EmbedderBase):
             source=ss.collection,
             sensor={
                 "collection": ss.collection,
-                "bands": tuple(_S2_10_BANDS),
+                "bands": tuple(ss.bands),
                 "scale_m": int(ss.scale_m),
                 "cloudy_pct": int(ss.cloudy_pct),
                 "composite": str(ss.composite),
@@ -913,7 +904,7 @@ class AnySatEmbedder(EmbedderBase):
             raise ModelError("anysat expects a provider backend (or 'auto').")
 
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
         runtime_cfg = _resolve_anysat_runtime_config(
             model_config=model_config,
@@ -929,11 +920,8 @@ class AnySatEmbedder(EmbedderBase):
                 provider,
                 sq,
                 t,
+                sensor=ss,
                 n_frames=n_frames,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
-                fill_value=float(ss.fill_value),
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

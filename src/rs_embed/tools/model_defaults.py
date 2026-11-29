@@ -365,9 +365,14 @@ def resolve_sensor_for_model(
         raise ModelError(f"Model '{model_id}' does not expose modality={requested_modality!r}.")
 
     if sensor is not None:
-        if requested_modality is None or sensor.modality == requested_modality:
-            return sensor
-        return replace(sensor, modality=requested_modality)
+        if requested_modality is not None and sensor.modality != requested_modality:
+            sensor = replace(sensor, modality=requested_modality)
+        # The embedder refuses a sensor it cannot take (e.g. other bands) here,
+        # before any prefetch or export fetches imagery for it.
+        check = getattr(get_embedder_cls(model_id)(), "resolve_input_sensor", None)
+        if callable(check):
+            check(sensor)
+        return sensor
 
     if fetch is not None:
         resolved = _fetch_override_sensor_for_model(model_id)

@@ -267,11 +267,9 @@ The override must return a `FetchResult(data=array, meta=dict)` or `None` (falls
 generic provider fetch).  The `data` field is what the pipeline passes as `input_chw` to
 `get_embedding()`.
 
-Take the collection and bands from the sensor, never from a literal: resolve it with
-`self.resolve_input_sensor(sensor)` (the given sensor, else the model default) and pass
-`**sensor_fetch_kwargs(ss)` to the fetch helper. Use the same resolved sensor in
-`get_embedding()` and the batch methods, so the direct, batch and prefetch paths fetch
-the same data. A contract test (`tests/test_collection_source_contract.py`) checks this.
+Take the collection and bands from the sensor, never from a literal: resolve it with `self.resolve_input_sensor(sensor)` (the given sensor, else the model default) and pass `**sensor_fetch_kwargs(ss)` to the fetch helper. Use the same resolved sensor in `get_embedding()` and the batch methods, so the direct, batch and prefetch paths fetch the same data. Contract tests check this (`tests/test_collection_source_contract.py`, and a scan in `tests/test_conventions_contract.py` that allows collection ids only in `ModelInputSpec(collection=...)`).
+
+If the encoder takes a fixed band list by position, set `_fixed_input_bands = True`. `resolve_input_sensor` then refuses a sensor whose bands differ from `input_bands_for(sensor)` (by default `input_spec.bands`, compared in order after alias resolution, so `BLUE` matches `B2`; otherwise names are exact, since the fetch sends them as written) instead of letting them reach the encoder. An embedder that routes by `sensor.modality` overrides `input_bands_for` to return that modality's bands (Example D). The base `fetch_input` resolves a given sensor with `check_bands=False`, because the export plan may pass it a band union shared by several models; each model checks its own sensor when it embeds, and the API checks an explicit sensor before anything is fetched. An override of `resolve_input_sensor` validates the sensor and calls `super().resolve_input_sensor(sensor, check_bands=check_bands)`.
 
 #### Example A — Single S2 frame (CHW)
 
@@ -344,26 +342,32 @@ When a single model supports multiple input modalities, read `sensor.modality` t
 branch the fetch logic.  This is the pattern used by TerraFM and THOR.
 
 ```python
+_fixed_input_bands = True
+
+def input_bands_for(self, sensor):
+    if str(getattr(sensor, "modality", "s2") or "s2").lower() == "s1":
+        return ("VV", "VH")
+    return tuple(self.input_spec.bands)
+
 def fetch_input(self, provider, *, spatial, temporal, sensor):
-    modality = str(getattr(sensor, "modality", "s2") or "s2").lower()
+    ss = self.resolve_input_sensor(sensor)  # refuses bands the modality does not take
+    modality = str(ss.modality or "s2").lower()
 
     if modality == "s2":
         raw = fetch_collection_patch_chw(
-            provider, spatial=spatial, temporal=temporal,
-            collection="COPERNICUS/S2_SR_HARMONIZED",
-            bands=("B2", "B3", "B4", "B8"),
-            scale_m=int(sensor.scale_m), cloudy_pct=int(sensor.cloudy_pct),
-            composite=str(sensor.composite), fill_value=float(sensor.fill_value),
+            provider, spatial=spatial, temporal=temporal, **sensor_fetch_kwargs(ss)
         )
         return FetchResult(data=raw, meta={})
 
     if modality == "s1":
+        # The S1 helper picks its collection from use_float_linear; record it in
+        # meta with providers.fetch.s1_collection_id(ss.use_float_linear).
         raw, meta = fetch_s1_vvvh_raw_chw_with_meta(
             provider, spatial=spatial, temporal=temporal,
-            scale_m=int(sensor.scale_m),
-            use_float_linear=bool(getattr(sensor, "use_float_linear", True)),
-            require_iw=bool(getattr(sensor, "s1_require_iw", True)),
-            relax_iw_on_empty=bool(getattr(sensor, "s1_relax_iw_on_empty", True)),
+            scale_m=int(ss.scale_m),
+            use_float_linear=bool(ss.use_float_linear),
+            require_iw=bool(ss.s1_require_iw),
+            relax_iw_on_empty=bool(ss.s1_relax_iw_on_empty),
         )
         return FetchResult(data=raw, meta=meta)
 
