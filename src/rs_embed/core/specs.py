@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .errors import SpecError
 from .products import PRODUCTS, collection_for_product, get_product, product_for_collection
@@ -113,21 +113,11 @@ class TemporalSpec:
     start: str | None = None
     end: str | None = None
 
-    @staticmethod
-    def year(y: int) -> TemporalSpec:
-        """Build a year-mode temporal spec.
-
-        Parameters
-        ----------
-        y : int
-            Calendar year.
-
-        Returns
-        -------
-        TemporalSpec
-            Temporal spec with ``mode="year"``.
-        """
-        return TemporalSpec(mode="year", year=y)
+    if TYPE_CHECKING:
+        # Runtime constructor is ``_year_spec``, attached below the class: a
+        # method defined here would become the ``year`` field's default.
+        @staticmethod
+        def year(y: int) -> TemporalSpec: ...
 
     @staticmethod
     def range(start: str, end: str) -> TemporalSpec:
@@ -176,6 +166,27 @@ class TemporalSpec:
                 raise SpecError("TemporalSpec.range requires start < end.")
         else:
             raise SpecError(f"Unknown TemporalSpec mode: {self.mode}")
+
+
+def _year_spec(y: int) -> TemporalSpec:
+    """Build a year-mode temporal spec.
+
+    Parameters
+    ----------
+    y : int
+        Calendar year.
+
+    Returns
+    -------
+    TemporalSpec
+        Temporal spec with ``mode="year"``.
+    """
+    return TemporalSpec(mode="year", year=y)
+
+
+_year_spec.__name__ = "year"
+_year_spec.__qualname__ = "TemporalSpec.year"
+TemporalSpec.year = staticmethod(_year_spec)  # type: ignore[assignment,method-assign]
 
 
 @dataclass(frozen=True)

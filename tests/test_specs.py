@@ -108,6 +108,14 @@ def test_temporal_spec_range():
     assert ts.end == "2022-06-01"
 
 
+def test_temporal_spec_range_has_no_year_value():
+    """The ``year`` constructor must not leak in as the field's default value."""
+    ts = TemporalSpec.range("2022-01-01", "2022-06-01")
+    assert ts.year is None
+    assert TemporalSpec(mode="range", start="2022-01-01", end="2022-06-01").year is None
+    assert TemporalSpec.year(2024) == TemporalSpec(mode="year", year=2024)
+
+
 def test_temporal_spec_year_missing():
     ts = TemporalSpec(mode="year", year=None)
     with pytest.raises(SpecError, match="requires year"):
