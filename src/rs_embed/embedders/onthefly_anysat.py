@@ -54,6 +54,7 @@ from ..tools.temporal import temporal_frame_midpoints
 from .base import EmbedderBase
 from .config import model_config_value, resolve_config_positive_int
 from .meta import build_meta, temporal_to_range
+from .onthefly_clay import _CLAY_S2_STATS_BY_BAND
 from .shared import grid_to_dataarray, hf_hub_download_cache_first, verify_loaded_params
 
 
@@ -85,10 +86,72 @@ def _resize_tchw(x_tchw: np.ndarray, *, out_hw: int) -> tuple[np.ndarray, dict[s
     return out, meta["shape_prep"]
 
 
+# AnySat standardizes every dataset, in pretraining and downstream alike, with
+# fixed per-band mean/std computed on that dataset's raw DN (upstream
+# compute_norm_vals in TreeSAT.py, Pastis.py). rs-embed's inputs are global GEE
+# S2 L2A composites, so the default uses Clay v1.5's published global S2 L2A
+# statistics as that dataset's estimate.
+_GLOBAL_L2A_S2_MEAN = np.array(
+    [_CLAY_S2_STATS_BY_BAND[b][0] for b in _S2_10_BANDS], dtype=np.float32
+)
+_GLOBAL_L2A_S2_STD = np.array(
+    [_CLAY_S2_STATS_BY_BAND[b][1] for b in _S2_10_BANDS], dtype=np.float32
+)
+
+# The only S2 statistics upstream publishes: TreeSatAI-TS (demo.ipynb; German
+# forests, 2020, cloudy scenes included), in _S2_10_BANDS order.
+_TREESATAI_S2_MEAN = np.array(
+    [
+        4304.330,
+        4159.267,
+        4057.777,
+        4328.951,
+        4571.221,
+        4644.871,
+        4837.247,
+        4700.258,
+        2823.264,
+        2319.970,
+    ],
+    dtype=np.float32,
+)
+_TREESATAI_S2_STD = np.array(
+    [
+        3537.998,
+        3324.235,
+        3270.070,
+        3250.530,
+        2897.391,
+        2754.497,
+        2821.521,
+        2625.952,
+        1731.563,
+        1549.303,
+    ],
+    dtype=np.float32,
+)
+
+_FIXED_STATS_NORM_MODES = {
+    "global_l2a_stats": (_GLOBAL_L2A_S2_MEAN, _GLOBAL_L2A_S2_STD),
+    "treesatai_stats": (_TREESATAI_S2_MEAN, _TREESATAI_S2_STD),
+}
+_DEFAULT_NORM_MODE = "global_l2a_stats"
+
+
 def _normalize_series(x_tchw: np.ndarray, *, mode: str) -> np.ndarray:
     mode_l = str(mode).lower().strip()
     x = x_tchw.astype(np.float32, copy=False)
     if mode_l in ("none", "off", "raw"):
+        return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+    stats = _FIXED_STATS_NORM_MODES.get(mode_l)
+    if stats is not None:
+        mean, std = stats
+        if x.ndim != 4 or x.shape[1] != mean.shape[0]:
+            raise ModelError(
+                f"AnySat normalization '{mode_l}' expects TCHW with C={mean.shape[0]} "
+                f"({', '.join(_S2_10_BANDS)}), got shape {tuple(x.shape)}."
+            )
+        x = (x - mean[None, :, None, None]) / std[None, :, None, None]
         return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     if mode_l in ("unit", "unit_scale", "reflectance"):
         x = np.clip(x / 10000.0, 0.0, 1.0)
@@ -102,7 +165,7 @@ def _normalize_series(x_tchw: np.ndarray, *, mode: str) -> np.ndarray:
         return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     raise ModelError(
         f"Unknown AnySat normalization mode '{mode}'. "
-        "Use one of: none, unit_scale, per_tile_zscore."
+        "Use one of: global_l2a_stats, treesatai_stats, per_tile_zscore, unit_scale, none."
     )
 
 
@@ -201,7 +264,7 @@ def _resolve_anysat_runtime_config(
 
     n_frames = max(1, int(os.environ.get("RS_EMBED_ANYSAT_FRAMES", str(default_frames))))
 
-    norm_mode = os.environ.get("RS_EMBED_ANYSAT_NORM", "per_tile_zscore").strip()
+    norm_mode = os.environ.get("RS_EMBED_ANYSAT_NORM", _DEFAULT_NORM_MODE).strip()
 
     grid_feature_mode_v = model_config_value(model_config, "grid_feature_mode")
     if grid_feature_mode_v is None:
@@ -603,7 +666,7 @@ class AnySatEmbedder(EmbedderBase):
                 "scale_m": self.input_spec.scale_m,
                 "cloudy_pct": self.input_spec.cloudy_pct,
                 "composite": self.input_spec.composite,
-                "normalization": "per_tile_zscore",
+                "normalization": _DEFAULT_NORM_MODE,
                 "grid_feature_mode": "dense",
                 "pooled_source": "patch",
             },
