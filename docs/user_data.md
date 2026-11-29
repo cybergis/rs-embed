@@ -80,7 +80,7 @@ data = UserData.from_raster(
 )
 
 # 3. Embed — just name the model.
-emb = get_embedding_from_data("galileo", data)
+emb = get_embedding_from_data("olmoearth", data)
 
 print(emb.data.shape)                # pooled feature vector, shape [D]
 print(emb.meta["user_input"])        # which bands/channels were actually used
@@ -110,7 +110,7 @@ datas = [
     for path in sorted(Path("patches/").glob("*.tif"))
 ]
 
-embs = get_embeddings_batch_from_data("galileo", datas, batch_size=16)
+embs = get_embeddings_batch_from_data("olmoearth", datas, batch_size=16)
 
 X = np.stack([e.data for e in embs])   # [N, D] — ready for sklearn, clustering, ...
 ```
@@ -129,7 +129,7 @@ report = list_models_for_data(data)
 [r["model"] for r in report if r["compatible"]]
 ```
 
-Runs the same matching against every catalog model without loading weights. Each entry has `model`, `compatible` (every check passes), `match` (how the declared product matches the model's, `"exact"`, `"accepted"` or `"incompatible"`, see [Products](#products), whether or not the other checks pass), `warning` (set for an accepted substitute), `bands_used`, and `reason` (why the model is incompatible).
+Runs the same matching against every catalog model without loading weights. Each entry has `model`, `modality` (the `modality=` to pass, `None` for the default; a model with several modalities is reported under the one that serves the data best), `compatible` (every check passes), `match` (how the declared product matches the model's, `"exact"`, `"accepted"` or `"incompatible"`, see [Products](#products), whether or not the other checks pass), `warning` (set for an accepted substitute), `bands_used`, and `reason` (why the model is incompatible).
 
 ---
 

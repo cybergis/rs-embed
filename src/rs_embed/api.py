@@ -80,6 +80,9 @@ from .tools.export_requests import (
 )
 from .tools.inspection import checks_save_dir, inspect_chw, save_quicklook_rgb
 from .tools.model_defaults import (
+    modality_profiles_for_model as _modality_profiles_for_model,
+)
+from .tools.model_defaults import (
     product_policy_for_model as _product_policy_for_model,
 )
 from .tools.model_defaults import (
@@ -619,7 +622,7 @@ def get_embedding_from_data(
     ...     spatial=PointBuffer(lon=-88.2, lat=40.1, buffer_m=640),
     ...     temporal=TemporalSpec.year(2022),
     ... )
-    >>> emb = get_embedding_from_data("galileo", data)
+    >>> emb = get_embedding_from_data("olmoearth", data)
     """
     return get_embeddings_batch_from_data(
         model,
@@ -754,13 +757,16 @@ def list_models_for_data(data: UserData) -> list[dict[str, Any]]:
     -------
     list[dict[str, Any]]
         One entry per catalog model, sorted by name, with keys ``model``
-        (str), ``compatible`` (bool: every check passes), ``match`` (how the
-        declared product matches the model's, whatever the other checks say:
-        ``"exact"`` when the model takes it, ``"accepted"`` when it takes it as
-        a substitute, ``"incompatible"`` otherwise), ``warning`` (what an
-        accepted substitute means, or ``None``), ``bands_used`` (the model's
-        band order, or ``None``), and ``reason`` (why the model is
-        incompatible, or ``None``).
+        (str), ``modality`` (the ``modality=`` to pass, or ``None`` for the
+        model's default), ``compatible`` (bool: every check passes), ``match``
+        (how the declared product matches the model's, whatever the other
+        checks say: ``"exact"`` when the model takes it, ``"accepted"`` when
+        it takes it as a substitute, ``"incompatible"`` otherwise),
+        ``warning`` (what an accepted substitute means, or ``None``),
+        ``bands_used`` (the model's band order, or ``None``), and ``reason``
+        (why the model is incompatible, or ``None``). A model with several
+        modalities is reported under the one that serves the data best (an
+        exact match over an accepted one); when none does, under its default.
 
     Examples
     --------
@@ -770,34 +776,50 @@ def list_models_for_data(data: UserData) -> list[dict[str, Any]]:
     data.validate()
     report: list[dict[str, Any]] = []
     for model_id in sorted(MODEL_SPECS.keys()):
-        entry: dict[str, Any] = {
-            "model": model_id,
-            "compatible": False,
-            "match": "incompatible",
-            "warning": None,
-            "bands_used": None,
-            "reason": None,
-        }
-        try:
-            sensor = _resolve_user_data_sensor(model_id, modality=None)
-        except ModelError as exc:
-            entry["reason"] = str(exc)
-            report.append(entry)
-            continue
-        _, accepts = _product_policy_for_model(model_id, sensor)
-        entry["match"] = _user_data_product_match(data, sensor, accepts=accepts)
-        try:
-            _, _, warning = _check_user_data_for_model(
-                model_id, data, sensor, _resolve_user_data_spatial(data)
-            )
-        except (ModelError, SpecError) as exc:
-            entry["reason"] = str(exc)
-        else:
-            entry["compatible"] = True
-            entry["warning"] = warning
-            entry["bands_used"] = list(sensor.bands)
-        report.append(entry)
+        entries = [
+            _user_data_report_entry(model_id, data, modality)
+            for modality in (None, *_modality_profiles_for_model(model_id))
+        ]
+        # The default modality comes first, so it wins ties and reports refusals.
+        report.append(min(entries, key=_report_entry_rank))
     return report
+
+
+def _report_entry_rank(entry: dict[str, Any]) -> int:
+    if not entry["compatible"]:
+        return 2
+    return 0 if entry["match"] == "exact" else 1
+
+
+def _user_data_report_entry(model_id: str, data: UserData, modality: str | None) -> dict[str, Any]:
+    """One model and modality of :func:`list_models_for_data`."""
+    entry: dict[str, Any] = {
+        "model": model_id,
+        "modality": modality,
+        "compatible": False,
+        "match": "incompatible",
+        "warning": None,
+        "bands_used": None,
+        "reason": None,
+    }
+    try:
+        sensor = _resolve_user_data_sensor(model_id, modality=modality)
+    except ModelError as exc:
+        entry["reason"] = str(exc)
+        return entry
+    _, accepts = _product_policy_for_model(model_id, sensor)
+    entry["match"] = _user_data_product_match(data, sensor, accepts=accepts)
+    try:
+        _, _, warning = _check_user_data_for_model(
+            model_id, data, sensor, _resolve_user_data_spatial(data)
+        )
+    except (ModelError, SpecError) as exc:
+        entry["reason"] = str(exc)
+    else:
+        entry["compatible"] = True
+        entry["warning"] = warning
+        entry["bands_used"] = list(sensor.bands)
+    return entry
 
 
 # -----------------------------------------------------------------------------

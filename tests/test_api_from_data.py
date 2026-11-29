@@ -508,6 +508,27 @@ def test_list_models_for_data_reports_the_product_match(monkeypatch):
     assert collection_for_product("s2_l2a") in by_model["agrifm"]["reason"]
 
 
+def test_list_models_for_data_reports_the_modality_that_serves_the_data():
+    l1c = UserData(data=np.zeros((13, 8, 8), dtype=np.float32), collection="s2_l1c", spatial=_POINT)
+    by_model = {r["model"]: r for r in list_models_for_data(l1c)}
+    satmaepp = by_model["satmaepp"]
+    assert satmaepp["compatible"]
+    assert (satmaepp["modality"], satmaepp["match"]) == ("s2_10b", "exact")
+    # L2A serves satmaepp's default (rgb) exactly; s2_10b would only accept it.
+    by_model = {r["model"]: r for r in list_models_for_data(_twelve_band_userdata())}
+    assert (by_model["satmaepp"]["modality"], by_model["satmaepp"]["match"]) == (None, "exact")
+    assert (by_model["galileo"]["modality"], by_model["galileo"]["match"]) == (None, "accepted")
+    s1 = UserData(
+        data=np.zeros((2, 8, 8), dtype=np.float32),
+        collection="s1",
+        bands=("VV", "VH"),
+        spatial=_POINT,
+    )
+    by_model = {r["model"]: r for r in list_models_for_data(s1)}
+    assert (by_model["olmoearth"]["compatible"], by_model["olmoearth"]["modality"]) == (True, "s1")
+    assert not by_model["agrifm"]["compatible"] and by_model["agrifm"]["modality"] is None
+
+
 def test_list_models_for_data_reports_undeclared_bands_per_model():
     # Without band names, a 10-channel S2 array has no canonical order; that
     # is a reason per model, not an error for the whole report.
