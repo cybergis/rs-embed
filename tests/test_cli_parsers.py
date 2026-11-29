@@ -434,6 +434,18 @@ def test_cli_main_export_npz_maps_args(monkeypatch, capsys):
     assert '"ok": true' in stdout.lower()
 
 
+def test_cli_main_export_npz_product_becomes_a_fetch_override(monkeypatch, capsys):
+    captured = {}
+    monkeypatch.setattr(cli, "export_batch", lambda **kw: captured.update(kw) or {"ok": True})
+    args = ["export-npz", "--models", "galileo", "--out", "/tmp/out.npz"]
+    args += ["--bbox", "0", "0", "1", "1", "--product", "s2_l1c"]
+    cli.main(args)
+    assert captured["sensor"] is None
+    assert captured["fetch"].product == "s2_l1c"
+    with pytest.raises(SystemExit, match="--product or --collection"):
+        cli.main(args + ["--collection", "COPERNICUS/S2_HARMONIZED", "--bands", "B2"])
+
+
 def test_cli_main_export_npz_value_range_rejected():
     with pytest.raises(SystemExit, match="supported only for inspect-gee"):
         cli.main(

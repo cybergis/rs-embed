@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from ..core.errors import ModelError
+from ..core.products import product_for_collection
 from ..core.specs import SensorSpec, TemporalSpec
 
 # ---------------------------------------------------------------------------
@@ -124,6 +125,7 @@ def build_meta(
     Construct a consistent meta dictionary across embedders.
     Standard keys:
       model, type, backend, source, sensor, temporal, image_size
+    plus ``product``: the registered product of ``source``, or ``None``.
 
     Convention: *temporal* must be the **resolved** spec the data was actually
     fetched/served with (the ``temporal_to_range`` result, tessera's served
@@ -131,12 +133,14 @@ def build_meta(
     would leave the real window unrecorded and the result irreproducible.
     """
     t_dict = temporal_to_dict(temporal)
+    product = product_for_collection(source) if source else None
 
     meta: dict[str, Any] = {
         "model": model,
         "type": kind,
         "backend": backend,
         "source": source,
+        "product": product.id if product is not None else None,
         "sensor": _sensor_to_dict(sensor),
         "temporal": t_dict,
         "image_size": int(image_size) if image_size is not None else None,

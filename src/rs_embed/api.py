@@ -26,13 +26,15 @@ Flow summary
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import asdict, replace
 from typing import Any
 
 import numpy as np
 
 from .core.embedding import Embedding
-from .core.errors import ModelError, ProviderError
+from .core.errors import ModelError, ProviderError, SpecError
+from .core.products import ProductShiftWarning
 from .core.registry import get_embedder_cls as _get_embedder_cls
 from .core.specs import (
     FetchSpec,
@@ -77,6 +79,9 @@ from .tools.export_requests import (
     resolve_export_model_configs as _resolve_export_model_configs,
 )
 from .tools.inspection import checks_save_dir, inspect_chw, save_quicklook_rgb
+from .tools.model_defaults import (
+    product_policy_for_model as _product_policy_for_model,
+)
 from .tools.model_defaults import (
     resolve_sensor_for_model as _resolve_sensor_for_model,
 )
@@ -129,6 +134,12 @@ from .tools.user_data import (
     resolve_user_data_spatial as _resolve_user_data_spatial,
 )
 from .tools.user_data import (
+    user_data_product as _user_data_product,
+)
+from .tools.user_data import (
+    user_data_product_match as _user_data_product_match,
+)
+from .tools.user_data import (
     warn_on_suspicious_value_range as _warn_on_suspicious_value_range,
 )
 
@@ -138,8 +149,6 @@ from .tools.user_data import (
 
 
 def _warn_managed_input_prep(model_n: str, input_prep: Any) -> None:
-    import warnings
-
     if not _model_manages_own_input_prep(model_n):
         return
     # ``None`` is the unset/package-default sentinel; don't warn when the user
@@ -464,6 +473,30 @@ def _require_georef_for_model(model_n: str, spatial: SpatialSpec | None) -> None
         )
 
 
+def _check_user_data_for_model(
+    model_n: str, data: UserData, sensor: SensorSpec, spatial: SpatialSpec | None
+) -> tuple[tuple[int, ...], dict[str, Any], str | None]:
+    """Match a declaration against a model's sensor, or refuse.
+
+    Returns the channel indices in the model's band order, the product
+    provenance for ``meta['user_input']``, and the warning to give when the
+    model takes the declared product only as an accepted substitute.
+    """
+    _require_georef_for_model(model_n, spatial)
+    model_product, accepts = _product_policy_for_model(model_n, sensor)
+    idx = _match_user_data_to_sensor(data, sensor, model_name=model_n, accepts=accepts)
+    product = _user_data_product(data)
+    match = _user_data_product_match(data, sensor, accepts=accepts)
+    warning = None
+    if match == "accepted":
+        warning = (
+            f"Model '{model_n}' takes {model_product} input; the data is {product}, which it "
+            f"also accepts, so its embeddings may differ from ones of {model_product} input."
+        )
+    provenance = {"product": product, "model_product": model_product, "product_match": match}
+    return idx, provenance, warning
+
+
 def _prepare_user_data_inputs(
     model_n: str,
     datas: list[UserData],
@@ -477,12 +510,13 @@ def _prepare_user_data_inputs(
     for data in datas:
         data.validate()
         spatial = _resolve_user_data_spatial(data)
-        _require_georef_for_model(model_n, spatial)
         if spatial is not None:
             _validate_specs(spatial=spatial, temporal=data.temporal, output=output)
         elif data.temporal is not None:
             data.temporal.validate()
-        idx = _match_user_data_to_sensor(data, sensor_eff, model_name=model_n)
+        idx, provenance, warning = _check_user_data_for_model(model_n, data, sensor_eff, spatial)
+        if warning is not None:
+            warnings.warn(warning, ProductShiftWarning, stacklevel=4)
         _warn_on_suspicious_value_range(data)
         # select_prefetched_channels casts to float32 and returns the input
         # object unchanged for an identity selection, so no redundant copy.
@@ -498,6 +532,7 @@ def _prepare_user_data_inputs(
             {
                 "source": "user_data",
                 "collection": _normalize_collection_id(data.collection),
+                **provenance,
                 "declared_bands": list(_resolve_declared_bands(data)),
                 "bands_used": list(sensor_eff.bands),
                 "channel_indices": list(idx),
@@ -692,6 +727,10 @@ def get_embeddings_batch_from_data(
     out = [emb for emb in results if emb is not None]
     if len(out) != len(datas):
         raise ModelError("Internal error: temporal-grouped dispatch lost items.")
+    for emb, item in zip(out, metas, strict=True):
+        # The pixels came from the declaration, not from the model's sensor.
+        emb.meta["source"] = item["collection"]
+        emb.meta["product"] = item["product"]
     return out
 
 
@@ -711,9 +750,12 @@ def list_models_for_data(data: UserData) -> list[dict[str, Any]]:
     -------
     list[dict[str, Any]]
         One entry per catalog model, sorted by name, with keys ``model``
-        (str), ``compatible`` (bool), ``bands_used`` (the model's band order,
-        or ``None``), and ``reason`` (why the model is incompatible, or
-        ``None``).
+        (str), ``compatible`` (bool), ``match`` (``"exact"`` when the model
+        takes the declared product, ``"accepted"`` when it takes it as a
+        substitute, ``"incompatible"`` otherwise), ``warning`` (what an
+        accepted substitute means, or ``None``), ``bands_used`` (the model's
+        band order, or ``None``), and ``reason`` (why the model is
+        incompatible, or ``None``).
 
     Examples
     --------
@@ -726,17 +768,22 @@ def list_models_for_data(data: UserData) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {
             "model": model_id,
             "compatible": False,
+            "match": "incompatible",
+            "warning": None,
             "bands_used": None,
             "reason": None,
         }
         try:
             sensor = _resolve_user_data_sensor(model_id, modality=None)
-            _require_georef_for_model(model_id, _resolve_user_data_spatial(data))
-            _match_user_data_to_sensor(data, sensor, model_name=model_id)
-        except ModelError as exc:
+            _, provenance, warning = _check_user_data_for_model(
+                model_id, data, sensor, _resolve_user_data_spatial(data)
+            )
+        except (ModelError, SpecError) as exc:
             entry["reason"] = str(exc)
         else:
             entry["compatible"] = True
+            entry["match"] = provenance["product_match"]
+            entry["warning"] = warning
             entry["bands_used"] = list(sensor.bands)
         report.append(entry)
     return report

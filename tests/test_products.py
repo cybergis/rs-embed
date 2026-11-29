@@ -8,13 +8,15 @@ from rs_embed.core.errors import SpecError
 from rs_embed.core.products import (
     PRODUCTS,
     _key,
+    classify_product_match,
     collection_for_product,
     find_product,
     get_product,
 )
 from rs_embed.core.registry import get_embedder_cls
-from rs_embed.core.specs import ModelInputSpec
+from rs_embed.core.specs import ModelInputSpec, SensorSpec
 from rs_embed.embedders.catalog import MODEL_SPECS
+from rs_embed.embedders.onthefly_satmaepp import SatMAEPPEmbedder
 from rs_embed.embedders.onthefly_satmaepp_s2 import SatMAEPPSentinel10Embedder
 from rs_embed.providers.gee_utils import resolve_band_aliases
 
@@ -65,6 +67,7 @@ def test_input_spec_from_product_takes_the_registry_collection():
     assert (spec.product, spec.collection, spec.scale_m) == ("s2_l2a", _L2A, 20)
     assert spec.describe_inputs() == {
         "product": "s2_l2a",
+        "accepts": [],
         "collection": _L2A,
         "bands": ["B4", "B3", "B2"],
     }
@@ -76,6 +79,36 @@ def test_input_spec_product_follows_its_collection():
     spec = ModelInputSpec.from_product("s2_l2a", bands=("B2",))
     other = dataclasses.replace(spec, collection=collection_for_product("s2_l1c"))
     assert other.product == "s2_l1c"
+
+
+def test_classify_product_match_tiers():
+    l1c = collection_for_product("s2_l1c")
+    assert classify_product_match("s2", _L2A) == "exact"
+    assert classify_product_match(_L2A, "s2_l1c", accepts=("s2",)) == "accepted"
+    assert classify_product_match(_L2A, l1c) == "incompatible"
+    assert classify_product_match("s1", _L2A, accepts=("s2_l1c",)) == "incompatible"
+    # Unregistered collections are compared as collection ids.
+    assert classify_product_match("landsat/x", "LANDSAT/X") == "exact"
+    assert classify_product_match("LANDSAT/X", _L2A) == "incompatible"
+
+
+def test_input_spec_accepts_registered_products_of_its_family():
+    spec = ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts=("s2", "sentinel-2"))
+    assert spec.accepts == ("s2_l2a", "s2_l2a")
+    assert ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts="s2").accepts == ("s2_l2a",)
+    with pytest.raises(SpecError, match="not in the s2 family"):
+        ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts=("s1_grd",))
+    with pytest.raises(SpecError, match="Unknown product"):
+        ModelInputSpec.from_product("s2_l1c", bands=("B2",), accepts=("s2_l3",))
+    with pytest.raises(SpecError, match="needs a registered product"):
+        ModelInputSpec(collection="MODIS/061/MOD09GA", bands=("b01",), accepts=("s2_l2a",))
+
+
+def test_satmaepp_s2_10b_takes_the_input_spec_of_its_s2_branch():
+    emb = SatMAEPPEmbedder()
+    s2 = SensorSpec(collection=_L2A, bands=("B2",), modality="s2_10b")
+    assert emb.input_spec_for_sensor(s2) is SatMAEPPSentinel10Embedder.input_spec
+    assert emb.input_spec_for_sensor(SensorSpec(collection=_L2A, bands=("B4",))) is emb.input_spec
 
 
 # satvision picks among MODIS products with fallbacks of its own.

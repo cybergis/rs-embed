@@ -18,8 +18,10 @@ from rs_embed import (
 from rs_embed.core import registry
 from rs_embed.core.embedding import Embedding
 from rs_embed.core.errors import ModelError, SpecError
-from rs_embed.core.specs import OutputSpec, PointBuffer, TemporalSpec
+from rs_embed.core.products import ProductShiftWarning, collection_for_product
+from rs_embed.core.specs import ModelInputSpec, OutputSpec, PointBuffer, TemporalSpec
 from rs_embed.embedders.base import EmbedderBase
+from rs_embed.embedders.catalog import MODEL_SPECS
 
 S2 = "COPERNICUS/S2_SR_HARMONIZED"
 _POINT = PointBuffer(lon=-88.2, lat=40.1, buffer_m=320)
@@ -64,6 +66,18 @@ class _MockFromDataEmbedder(EmbedderBase):
             data=np.arange(4, dtype=np.float32),
             meta={"model": self.model_name, "output": output.mode, "temporal": temporal},
         )
+
+
+class _MockL1CFromDataEmbedder(_MockFromDataEmbedder):
+    """Takes S2 L1C, and L2A as an accepted substitute."""
+
+    model_name = "mock_from_data_l1c"
+    input_spec = ModelInputSpec.from_product(
+        "s2_l1c", bands=("B4", "B3", "B2"), accepts=("s2_l2a",)
+    )
+
+    def describe(self):
+        return {**super().describe(), "inputs": self.input_spec.describe_inputs()}
 
 
 class _MockPrecomputedFromDataEmbedder(EmbedderBase):
@@ -139,6 +153,7 @@ def register_mocks():
     registry.register("mock_from_data_chunks")(_MockChunkTrackingEmbedder)
     registry.register("mock_from_data_tiled")(_MockTiledFromDataEmbedder)
     registry.register("mock_from_data_flex")(_MockFlexTiledEmbedder)
+    registry.register("mock_from_data_l1c")(_MockL1CFromDataEmbedder)
     _MockChunkTrackingEmbedder.seen_chunk_sizes = []
     _MockTiledFromDataEmbedder.seen_input_shapes = []
     _MockTiledFromDataEmbedder.from_inputs_calls = 0
@@ -223,6 +238,39 @@ def test_collection_mismatch_refuses():
     )
     with pytest.raises(ModelError, match="collection"):
         get_embedding_from_data("mock_from_data", data)
+
+
+def test_exact_product_records_its_provenance():
+    emb = get_embedding_from_data("mock_from_data", _twelve_band_userdata())
+    ui = emb.meta["user_input"]
+    assert (ui["product"], ui["model_product"], ui["product_match"]) == ("s2_l2a",) * 2 + ("exact",)
+    assert (emb.meta["source"], emb.meta["product"]) == (S2, "s2_l2a")
+
+
+def test_accepted_product_warns_and_records_the_data_product():
+    with pytest.warns(ProductShiftWarning, match="takes s2_l1c input; the data is s2_l2a"):
+        emb = get_embedding_from_data("mock_from_data_l1c", _twelve_band_userdata())
+    ui = emb.meta["user_input"]
+    assert (ui["product"], ui["model_product"], ui["product_match"]) == (
+        "s2_l2a",
+        "s2_l1c",
+        "accepted",
+    )
+    # The pixels are the declaration's, whatever the model's sensor says.
+    assert (emb.meta["source"], emb.meta["product"]) == (S2, "s2_l2a")
+    x = _MockL1CFromDataEmbedder.last_input
+    assert [float(x[i, 0, 0]) for i in range(3)] == [3000.0, 2000.0, 1000.0]
+
+
+def test_product_neither_own_nor_accepted_refuses_naming_both():
+    data = UserData(
+        data=np.full((2, 8, 8), 0.5, dtype=np.float32),
+        collection="s1",
+        spatial=_POINT,
+        bands=("VV", "VH"),
+    )
+    with pytest.raises(ModelError, match=r"\(s2_l1c\) and also accepts s2_l2a"):
+        get_embedding_from_data("mock_from_data_l1c", data)
 
 
 def test_precomputed_model_refuses():
@@ -401,6 +449,35 @@ def test_list_models_for_data_over_catalog_with_12_band_s2():
     for name in ("galileo", "prithvi", "clay", "scalemae", "satmae"):
         assert by_model[name]["compatible"], by_model[name]["reason"]
         assert by_model[name]["bands_used"]
+
+
+def test_list_models_for_data_reports_the_product_match(monkeypatch):
+    # The report walks the catalog; the registry supplies the mock class.
+    monkeypatch.setitem(MODEL_SPECS, "mock_from_data_l1c", ("test", "_MockL1CFromDataEmbedder"))
+    report = list_models_for_data(_twelve_band_userdata(fill_by_channel=False))
+    by_model = {r["model"]: r for r in report}
+    assert (by_model["galileo"]["match"], by_model["galileo"]["warning"]) == ("exact", None)
+    l1c = by_model["mock_from_data_l1c"]
+    assert l1c["compatible"] and l1c["match"] == "accepted"
+    assert "also accepts" in l1c["warning"]
+    assert by_model["gse"]["match"] == "incompatible"
+
+    data = UserData(
+        data=np.zeros((13, 8, 8), dtype=np.float32), collection="s2_l1c", spatial=_POINT
+    )
+    by_model = {r["model"]: r for r in list_models_for_data(data)}
+    assert by_model["mock_from_data_l1c"]["match"] == "exact"
+    assert by_model["galileo"]["match"] == "incompatible"
+    assert collection_for_product("s2_l2a") in by_model["galileo"]["reason"]
+
+
+def test_list_models_for_data_reports_undeclared_bands_per_model():
+    # Without band names, a 10-channel S2 array has no canonical order; that
+    # is a reason per model, not an error for the whole report.
+    data = UserData(data=np.zeros((10, 8, 8), dtype=np.float32), collection="s2", spatial=_POINT)
+    by_model = {r["model"]: r for r in list_models_for_data(data)}
+    assert not by_model["galileo"]["compatible"]
+    assert "Declare bands explicitly" in by_model["galileo"]["reason"]
 
 
 def test_list_models_for_data_without_spatial_flags_georef_models():

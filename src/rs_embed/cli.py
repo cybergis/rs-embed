@@ -16,7 +16,7 @@ import json
 import sys
 
 from .api import export_batch, inspect_gee_patch
-from .core.specs import BBox, OutputSpec, PointBuffer, SensorSpec, TemporalSpec
+from .core.specs import BBox, FetchSpec, OutputSpec, PointBuffer, SensorSpec, TemporalSpec
 from .core.types import ExportConfig, ExportTarget
 
 
@@ -175,6 +175,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_parse_bands,
         help="Override sensor bands (comma-separated)",
     )
+    ex.add_argument(
+        "--product",
+        default=None,
+        help="Fetch this product (e.g. s2_l2a, s2_l1c) instead of each model's own, "
+        "keeping the model's bands",
+    )
     ex.add_argument("--scale-m", type=int, default=10, help="Override pixel scale (meters)")
     ex.add_argument("--cloudy-pct", type=int, default=30, help="Override cloud filter percentage")
     ex.add_argument("--fill-value", type=float, default=0.0, help="Override fill value")
@@ -265,6 +271,11 @@ def main(argv: list[str] | None = None) -> None:
         )
 
         sensor_override = None
+        fetch_override = None
+        if args.product is not None:
+            if args.collection is not None:
+                raise SystemExit("Use --product or --collection for export-npz, not both.")
+            fetch_override = FetchSpec(product=args.product)
         if args.collection is not None:
             if args.bands is None:
                 raise SystemExit("--bands is required when --collection is provided for export-npz")
@@ -294,6 +305,7 @@ def main(argv: list[str] | None = None) -> None:
                 retry_backoff_s=args.retry_backoff_s,
             ),
             sensor=sensor_override,
+            fetch=fetch_override,
             output=output,
             backend=args.backend,
             device=args.device,

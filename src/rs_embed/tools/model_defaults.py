@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 from dataclasses import replace
 
 from ..core.errors import ModelError
-from ..core.products import collection_for_product
+from ..core.products import (
+    ProductShiftWarning,
+    collection_for_product,
+    get_product,
+    product_for_collection,
+)
 from ..core.registry import get_embedder_cls
 from ..core.specs import FetchSpec, SensorSpec
-from ..providers.fetch import s1_collection_id
+from ..providers.fetch import fetched_collection, s1_collection_id
 
 
 def _probe_model_desc(model_id: str) -> dict:
@@ -60,7 +66,8 @@ def apply_fetch_to_sensor(sensor: SensorSpec, fetch: FetchSpec | None) -> Sensor
     """Apply a :class:`FetchSpec` override to a :class:`SensorSpec`.
 
     Only fields explicitly set on *fetch* (non-``None``) are applied; all
-    other sensor fields are preserved unchanged.
+    other sensor fields are preserved unchanged. ``fetch.product`` replaces the
+    collection (and, for Sentinel-1, the linear/dB choice) and keeps the bands.
 
     Parameters
     ----------
@@ -74,11 +81,35 @@ def apply_fetch_to_sensor(sensor: SensorSpec, fetch: FetchSpec | None) -> Sensor
     -------
     SensorSpec
         Updated sensor with fetch-policy fields applied.
+
+    Raises
+    ------
+    ModelError
+        If ``fetch.product`` belongs to another sensor family than the
+        sensor's product, or the sensor's collection is not a registered
+        product.
     """
     if fetch is None:
         return sensor
 
     updates: dict[str, object] = {}
+    if fetch.product is not None:
+        target = get_product(fetch.product)
+        current = product_for_collection(sensor.collection)
+        if current is None or current.family != target.family:
+            raise ModelError(
+                f"fetch=FetchSpec(product={fetch.product!r}) cannot replace collection "
+                f"{sensor.collection!r}: "
+                + (
+                    "it is not a registered product."
+                    if current is None
+                    else f"{target.id!r} is not in the {current.family} family of {current.id!r}."
+                )
+            )
+        updates["collection"] = collection_for_product(target.id)
+        if target.family == "s1":
+            # The provider picks the S1 collection from use_float_linear.
+            updates["use_float_linear"] = updates["collection"] == s1_collection_id(True)
     if fetch.scale_m is not None:
         updates["scale_m"] = int(fetch.scale_m)
     if fetch.cloudy_pct is not None:
@@ -91,6 +122,45 @@ def apply_fetch_to_sensor(sensor: SensorSpec, fetch: FetchSpec | None) -> Sensor
     if not updates:
         return sensor
     return replace(sensor, **updates)
+
+
+def product_policy_for_model(
+    model_id: str, sensor: SensorSpec
+) -> tuple[str | None, tuple[str, ...]]:
+    """The product *model_id* takes for its default *sensor*, and the products it also accepts.
+
+    The product is that of ``sensor.collection`` (``None`` when unregistered);
+    the accepted products come from the embedder's
+    ``input_spec_for_sensor(sensor)`` when that spec is for the same product.
+    """
+    native = product_for_collection(sensor.collection)
+    if native is None:
+        return None, ()
+    spec_for = getattr(get_embedder_cls(model_id)(), "input_spec_for_sensor", None)
+    spec = spec_for(sensor) if callable(spec_for) else None
+    if spec is None or spec.product != native.id:
+        return native.id, ()
+    return native.id, tuple(spec.accepts)
+
+
+def _warn_on_product_shift(model_id: str, sensor: SensorSpec, modality: str | None) -> None:
+    """Warn when an explicit sensor or fetch override selects another product than the model's."""
+    given = product_for_collection(fetched_collection(sensor))
+    default = default_sensor_for_model(model_id, modality=modality)
+    if given is None or default is None:
+        return
+    native, accepts = product_policy_for_model(model_id, default)
+    if native is None or given.id == native:
+        return
+    if given.id in accepts:
+        detail = f"which it also accepts; its embeddings may differ from ones of {native} input."
+    else:
+        detail = f"so its embeddings may not be comparable to ones of {native} input."
+    warnings.warn(
+        f"Model '{model_id}' takes {native} input, but this request fetches {given.id}, {detail}",
+        ProductShiftWarning,
+        stacklevel=3,
+    )
 
 
 def _fetch_override_sensor_for_model(model_id: str) -> SensorSpec | None:
@@ -362,6 +432,7 @@ def resolve_sensor_for_model(
         check = getattr(get_embedder_cls(model_id)(), "resolve_input_sensor", None)
         if callable(check):
             check(sensor)
+        _warn_on_product_shift(model_id, sensor, requested_modality)
         return sensor
 
     if fetch is not None:
@@ -370,7 +441,10 @@ def resolve_sensor_for_model(
             resolved = default_sensor_for_model(model_id, modality=requested_modality)
         if resolved is None:
             raise ModelError(f"Model '{model_id}' does not support fetch=... overrides.")
-        return apply_fetch_to_sensor(resolved, fetch)
+        resolved = apply_fetch_to_sensor(resolved, fetch)
+        if fetch.product is not None:
+            _warn_on_product_shift(model_id, resolved, requested_modality)
+        return resolved
 
     if requested_modality is not None:
         resolved = default_sensor_for_model(model_id, modality=requested_modality)

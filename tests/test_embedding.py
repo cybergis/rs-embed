@@ -37,6 +37,23 @@ def test_build_meta_contains_stable_contract_keys():
         assert key in meta
 
 
+def test_build_meta_records_the_product_of_the_source():
+    def meta(source):
+        return build_meta(
+            model="demo",
+            kind="on_the_fly",
+            backend="auto",
+            source=source,
+            sensor=None,
+            temporal=None,
+            image_size=None,
+        )
+
+    assert meta("COPERNICUS/S2_HARMONIZED")["product"] == "s2_l1c"
+    assert meta("tensor_input")["product"] is None
+    assert meta(None)["product"] is None
+
+
 def test_builtin_embedders_use_common_meta_helpers():
     root = Path(__file__).resolve().parents[1] / "src" / "rs_embed" / "embedders"
     ignored = {

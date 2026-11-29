@@ -120,6 +120,7 @@ FetchSpec(
     cloudy_pct: int | None = None,
     fill_value: float | None = None,
     composite: Literal["median", "mosaic"] | None = None,
+    product: str | None = None,
 )
 ```
 
@@ -129,6 +130,9 @@ FetchSpec(
 | `cloudy_pct` | Cloud filter override.         |
 | `fill_value` | No-data fill override.         |
 | `composite`  | Temporal compositing override. |
+| `product`    | Product to fetch instead of the model's own (`"s2_l2a"`, `"s2_l1c"`, `"s1_grd"`, ...), keeping the model's bands. |
+
+`product` swaps only the collection: `FetchSpec(product="s2_l2a")` fetches S2 L2A for a model whose own input is another S2 product, and `FetchSpec(product="s1_grd")` fetches dB instead of linear S1 for a model's `s1` modality. A product of another sensor family is refused with a `ModelError`. A product other than the model's own gives a `ProductShiftWarning`, since the model sees other input than it takes; the CLI takes the same override as `export-npz --product`.
 
 Recommended rule: use `fetch=FetchSpec(...)` for normal public API usage. Use `sensor=SensorSpec(...)` only when you need advanced control over `collection`, `bands`, `modality`, or similar source-level details.
 

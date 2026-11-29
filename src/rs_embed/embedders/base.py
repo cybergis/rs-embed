@@ -136,6 +136,14 @@ class EmbedderBase:
             raise ModelError(f"{type(self).__name__} has no input_spec bands.")
         return tuple(self.input_spec.bands)
 
+    def input_spec_for_sensor(self, sensor: SensorSpec) -> ModelInputSpec | None:
+        """The input contract that serves ``sensor``: its product and the products accepted instead.
+
+        ``input_spec`` by default; an embedder that hands some modalities to
+        another input branch returns that branch's spec.
+        """
+        return self.input_spec
+
     def fetch_input(
         self,
         provider: ProviderBase,

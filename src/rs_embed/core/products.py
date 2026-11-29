@@ -11,9 +11,10 @@ provider collection ids; everything else looks them up here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Literal
 
 from .errors import SpecError
 
@@ -181,3 +182,29 @@ def collection_for_product(name: str, provider: str = "gee") -> str:
         return product.collections[provider]
     except KeyError:
         raise SpecError(f"Provider {provider!r} does not serve product {product.id!r}.") from None
+
+
+class ProductShiftWarning(UserWarning):
+    """A model gets input of another product than the one it takes."""
+
+
+ProductMatch = Literal["exact", "accepted", "incompatible"]
+
+
+def classify_product_match(given: str, native: str, accepts: Iterable[str] = ()) -> ProductMatch:
+    """How input of product *given* serves a model that takes *native*.
+
+    ``"exact"`` when they are the same product, ``"accepted"`` when *given* is
+    one of the products in *accepts*, ``"incompatible"`` otherwise. Each may be
+    a product name, an alias or a collection id; when either is not a
+    registered product, the two are compared as collection ids.
+    """
+    g, n = find_product(given), find_product(native)
+    if g is None or n is None:
+        same = str(given or "").strip().upper() == str(native or "").strip().upper()
+        return "exact" if same else "incompatible"
+    if g is n:
+        return "exact"
+    if any(get_product(a) is g for a in accepts):
+        return "accepted"
+    return "incompatible"

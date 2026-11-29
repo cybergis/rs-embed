@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
 
 from .errors import SpecError
-from .products import collection_for_product, product_for_collection
+from .products import PRODUCTS, collection_for_product, get_product, product_for_collection
 
 
 @dataclass(frozen=True)
@@ -251,12 +251,17 @@ class FetchSpec:
         Optional fill-value override for missing data.
     composite : {"median", "mosaic"} or None
         Optional compositing strategy override.
+    product : str or None
+        Optional product to fetch instead of the model's own (e.g.
+        ``"s2_l2a"``, ``"s2_l1c"``; see :mod:`rs_embed.core.products`). The
+        model's bands are kept; a product of another sensor family is refused.
     """
 
     scale_m: int | None = None
     cloudy_pct: int | None = None
     fill_value: float | None = None
     composite: Literal["median", "mosaic"] | None = None
+    product: str | None = None
 
 
 # ── Model input contract ──────────────────────────────────────────
@@ -303,6 +308,10 @@ class ModelInputSpec:
         Target spatial size for resize (``None`` = no resize at this layer).
     expected_channels : int or None
         Expected channel count for validation (``None`` = skip check).
+    accepts : tuple[str, ...]
+        Other products of the same sensor family the model also takes, with a
+        :class:`~rs_embed.core.products.ProductShiftWarning` (e.g. L2A input
+        for a model trained on L1C). Needs a registered :attr:`product`.
     """
 
     collection: str
@@ -315,6 +324,26 @@ class ModelInputSpec:
     n_frames: int | None = None
     image_size: int | None = None
     expected_channels: int | None = None
+    accepts: tuple[str, ...] = field(default=(), kw_only=True)
+
+    def __post_init__(self) -> None:
+        if not self.accepts:
+            return
+        own = product_for_collection(self.collection)
+        if own is None:
+            raise SpecError(
+                f"ModelInputSpec.accepts needs a registered product, but collection "
+                f"{self.collection!r} is not one."
+            )
+        names = (self.accepts,) if isinstance(self.accepts, str) else tuple(self.accepts)
+        accepts = tuple(get_product(name).id for name in names)
+        other = [a for a in accepts if PRODUCTS[a].family != own.family]
+        if other:
+            raise SpecError(
+                f"ModelInputSpec.accepts lists {other}, which are not in the {own.family} "
+                f"family of {own.id!r}."
+            )
+        object.__setattr__(self, "accepts", accepts)
 
     @property
     def product(self) -> str | None:
@@ -332,9 +361,10 @@ class ModelInputSpec:
         return cls(collection=collection_for_product(product), bands=tuple(bands), **kwargs)
 
     def describe_inputs(self) -> dict[str, Any]:
-        """The product, collection and bands, for an embedder's ``describe()``."""
+        """The product, accepted products, collection and bands, for ``describe()``."""
         return {
             "product": self.product,
+            "accepts": list(self.accepts),
             "collection": self.collection,
             "bands": list(self.bands),
         }

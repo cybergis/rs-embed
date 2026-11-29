@@ -7,10 +7,12 @@ collection + band names, raw provider units); this module decides whether
 that declaration satisfies a model's resolved :class:`SensorSpec` and, when
 it does, which user channels to feed the model in which order.
 
-Policy: the model's required bands must be a subset of the declared bands
-(superset data is sliced and reordered automatically); a collection mismatch
-or a missing band refuses the request with a :class:`ModelError` naming what
-is missing. Band vocabulary is shared with provider fetches via
+Policy: the declared product must be the model's own (exact) or one the
+model accepts (accepted, with a
+:class:`~rs_embed.core.products.ProductShiftWarning` from the caller); the
+model's required bands must be a subset of the declared bands (superset data
+is sliced and reordered automatically). Any other product or a missing band
+refuses the request with a :class:`ModelError` naming what is wrong. Band vocabulary is shared with provider fetches via
 :func:`~rs_embed.providers.gee_utils.resolve_band_aliases`.
 
 Georeferenced declarations (``crs`` + ``transform``) are also put on the
@@ -27,7 +29,12 @@ from typing import Any
 import numpy as np
 
 from ..core.errors import ModelError, SpecError
-from ..core.products import collection_for_product, find_product
+from ..core.products import (
+    ProductMatch,
+    classify_product_match,
+    collection_for_product,
+    find_product,
+)
 from ..core.specs import SensorSpec, SpatialSpec
 from ..core.types import UserData
 from ..providers.gee_utils import resolve_band_aliases
@@ -95,11 +102,29 @@ def resolve_declared_bands(data: UserData) -> tuple[str, ...]:
     return default
 
 
+def user_data_product(data: UserData) -> str | None:
+    """The registered product a declaration names, or ``None``."""
+    found = find_product(normalize_collection_id(data.collection))
+    return found.id if found is not None else None
+
+
+def user_data_product_match(
+    data: UserData, sensor: SensorSpec, *, accepts: tuple[str, ...] = ()
+) -> ProductMatch:
+    """How the declared product serves a model with *sensor* that also *accepts* others."""
+    return classify_product_match(
+        normalize_collection_id(data.collection),
+        normalize_collection_id(sensor.collection),
+        accepts,
+    )
+
+
 def match_user_data_to_sensor(
     data: UserData,
     sensor: SensorSpec,
     *,
     model_name: str,
+    accepts: tuple[str, ...] = (),
 ) -> tuple[int, ...]:
     """Match a user-data declaration against a model's input sensor.
 
@@ -112,6 +137,8 @@ def match_user_data_to_sensor(
         The model's resolved input sensor to satisfy.
     model_name : str
         Model name used in refusal messages.
+    accepts : tuple[str, ...]
+        Products the model takes besides its sensor's own.
 
     Returns
     -------
@@ -123,20 +150,25 @@ def match_user_data_to_sensor(
     Raises
     ------
     ModelError
-        If the declared collection does not match the model's, the
-        declaration repeats a band name, or a required band is missing.
+        If the declared product is neither the model's nor one it accepts,
+        the declaration repeats a band name, or a required band is missing.
     SpecError
         If ``bands`` was omitted and no canonical default applies (see
         :func:`resolve_declared_bands`).
     """
     user_collection = normalize_collection_id(data.collection)
     model_collection = normalize_collection_id(sensor.collection)
-    if user_collection.upper() != model_collection.upper():
+    if user_data_product_match(data, sensor, accepts=accepts) == "incompatible":
+        model_product = find_product(model_collection)
+        takes = f"'{sensor.collection}'" + (
+            f" ({model_product.id})" if model_product is not None else ""
+        )
+        if accepts:
+            takes += f" and also accepts {', '.join(accepts)}"
         raise ModelError(
-            f"Model '{model_name}' expects imagery from collection "
-            f"'{sensor.collection}', but the provided data is declared as "
-            f"'{data.collection}'. Raw units differ across collections, so "
-            "this data cannot serve the model."
+            f"Model '{model_name}' expects imagery from collection {takes}, but the "
+            f"provided data is declared as '{data.collection}'. Raw units differ across "
+            "products, so this data cannot serve the model."
         )
 
     user_bands = canonical_band_names(user_collection, resolve_declared_bands(data))

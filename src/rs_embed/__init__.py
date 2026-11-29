@@ -23,6 +23,7 @@ from .api import (
     reset_runtime,
 )
 from .core._warnings import disable_pretty_warnings, enable_pretty_warnings
+from .core.products import ProductShiftWarning
 from .core.specs import (
     BBox,
     FetchSpec,
@@ -88,7 +89,8 @@ __all__ = [
     "inspect_provider_patch",
     # Backward-compatible alias for inspect_provider_patch
     "inspect_gee_patch",
-    # Warning display controls
+    # Warnings
+    "ProductShiftWarning",
     "enable_pretty_warnings",
     "disable_pretty_warnings",
     "__version__",
