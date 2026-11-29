@@ -2630,7 +2630,7 @@
 </tr>
 <tr>
 <td>Default collection</td>
-<td><code>COPERNICUS/S2_SR_HARMONIZED</code></td>
+<td><code>COPERNICUS/S2_HARMONIZED</code> (S2 L1C); S2 L2A is accepted with a <code>ProductShiftWarning</code></td>
 </tr>
 <tr>
 <td>Default bands (order)</td>
@@ -2642,7 +2642,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code>, <code>C=3</code> in <code>(B4,B3,B2)</code> order, raw SR <code>0..10000</code></td>
+<td><code>CHW</code>, <code>C=3</code> in <code>(B4,B3,B2)</code> order, raw DN <code>0..10000</code></td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2651,6 +2651,7 @@
 </tbody>
 </table>
 <p>The adapter clips NaN/Inf values and converts the normalized result to <code>uint8</code> RGB before backbone preprocessing.</p>
+<p>WildSAT was trained on SatlasPretrain's Sentinel-2 <code>tci</code> PNGs: ESA's 8-bit true-colour image of S2 L1C, in which 255 is DN 3558 (reflectance 0.3558). Its training and evaluation loaders divide by 255 and then apply what they call min-max normalization, <code>image - min(image)</code> followed by <code>/ max(max(image), 1)</code>; on a <code>0..1</code> image the divisor is 1, so the step only removes the image's minimum. The default rendering, <code>RS_EMBED_WILDSAT_NORM=tci</code>, does the same with raw DN: <code>clip(DN × 255 / 3558, 0, 255)</code> as 8-bit, resized bilinearly as WildSAT's loaders do, minus the image minimum; reflectance already scaled to <code>0..1</code> is refused, since a fixed gain would render it black. <code>minmax</code> (the previous default, with L2A input via <code>fetch=FetchSpec(product="s2_l2a")</code>) instead stretches each tile between its own darkest and brightest value; <code>unit_scale</code> maps DN <code>0..10000</code> to <code>0..255</code>. L2A input gets the same TCI gain, so it reaches the model darker than L1C would.</p>
 <hr />
 <h2 id="preprocessing-pipeline">Preprocessing Pipeline<a class="headerlink" href="#preprocessing-pipeline" title="Permanent link">&para;</a></h2>
 <div class="admonition tip">
@@ -2658,7 +2659,7 @@
 <p><code>input_prep=None</code>/<code>"auto"</code> tiles large ROIs by default to preserve spatial detail; pass <code>input_prep="resize"</code> to downsample the whole ROI to the model's input size in a single forward pass instead. See <a href="../../choosing_settings/#input-preparation-resize-vs-tile">Choosing Settings</a>.</p>
 </div>
 <pre class="mermaid"><code>flowchart LR
-    INPUT["S2 RGB"] --&gt; PREP["Normalize → uint8\n→ resize 224×224"]
+    INPUT["S2 L1C RGB"] --&gt; PREP["TCI gain → uint8\n→ resize 224×224"]
     PREP --&gt; LOAD["Load backbone\n(vitb16/resnet50/swint)"]
     LOAD --&gt; FS{Feature source}
     FS -- image_head --&gt; VEC["pooled: decoder vector"]
@@ -2752,8 +2753,8 @@
 </tr>
 <tr>
 <td><code>RS_EMBED_WILDSAT_NORM</code></td>
-<td><code>minmax</code></td>
-<td><code>minmax</code>, <code>unit_scale</code>, or <code>none</code></td>
+<td><code>tci</code></td>
+<td><code>tci</code>, <code>minmax</code>, <code>unit_scale</code>, or <code>none</code></td>
 </tr>
 <tr>
 <td><code>RS_EMBED_WILDSAT_FEATURE</code></td>
@@ -2864,7 +2865,7 @@
 <h3 id="example-featurearch-tuning-env-controlled">Example feature/arch tuning (env-controlled)<a class="headerlink" href="#example-featurearch-tuning-env-controlled" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="c1"># Example (shell):</span>
 <span class="n">export</span> <span class="n">RS_EMBED_WILDSAT_FEATURE</span><span class="o">=</span><span class="n">image_head</span>
-<span class="n">export</span> <span class="n">RS_EMBED_WILDSAT_NORM</span><span class="o">=</span><span class="n">minmax</span>
+<span class="n">export</span> <span class="n">RS_EMBED_WILDSAT_NORM</span><span class="o">=</span><span class="n">tci</span>
 <span class="n">export</span> <span class="n">RS_EMBED_WILDSAT_GRID_FROM_TOKENS</span><span class="o">=</span><span class="mi">1</span>
 </code></pre></div>
 <hr />
