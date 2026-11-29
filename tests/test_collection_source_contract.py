@@ -20,7 +20,7 @@ from rs_embed.embedders.onthefly_agrifm import AgriFMEmbedder
 from rs_embed.embedders.onthefly_satmaepp_s2 import SatMAEPPSentinel10Embedder
 from rs_embed.embedders.shared import require_sensor_bands, s2_dn_to_rgb_u8
 from rs_embed.providers.fetch import sensor_fetch_kwargs
-from rs_embed.tools.model_defaults import default_sensor_for_model
+from rs_embed.tools.model_defaults import default_sensor_for_model, resolve_sensor_for_model
 from rs_embed.tools.runtime import fetch_embedder_input
 from rs_embed.tools.user_data import canonical_band_names
 
@@ -55,6 +55,16 @@ class _RecordingProvider:
     def fetch_multiframe_collection_raw_tchw(self, *, collection, bands, scale_m, **kwargs):
         self.requests.append((collection, tuple(bands), scale_m))
         raise _Stop
+
+
+@pytest.fixture(autouse=True)
+def _no_weight_downloads(monkeypatch):
+    # OlmoEarth loads its weights before it fetches; these tests need only the
+    # fetch request, so they must not download or build the model.
+    monkeypatch.setattr(
+        "rs_embed.embedders.onthefly_olmoearth._load_olmoearth",
+        lambda *args, **kwargs: (object(), {}, "cpu"),
+    )
 
 
 def _fetch_requests(emb, path, sensor):
@@ -123,6 +133,8 @@ def test_other_bands_are_refused_or_fetched_as_given(cls):
     default = emb.resolve_input_sensor(None)
     sensor = dataclasses.replace(default, bands=tuple(reversed(default.bands)))
     if cls._fixed_input_bands:
+        provider = _RecordingProvider()
+        emb._get_provider = lambda _backend: provider
         with pytest.raises(ModelError, match="takes the bands"):
             emb.get_embedding(
                 spatial=_SPATIAL,
@@ -131,11 +143,22 @@ def test_other_bands_are_refused_or_fetched_as_given(cls):
                 output=OutputSpec.pooled(),
                 backend="gee",
             )
+        assert provider.requests == []
     else:
         requests, error = _fetch_requests(emb, "single", sensor)
         assert requests[:1] == [(sensor.collection, sensor.bands, sensor.scale_m)], (
             requests,
             error,
+        )
+
+
+def test_api_refuses_other_bands_before_fetching():
+    # Export, tiling and inspect resolve the model's sensor first; a sensor the
+    # model cannot take is refused there, before any imagery is fetched.
+    default = AgriFMEmbedder().resolve_input_sensor(None)
+    with pytest.raises(ModelError, match="agrifm takes the bands"):
+        resolve_sensor_for_model(
+            "agrifm", sensor=dataclasses.replace(default, bands=tuple(reversed(default.bands)))
         )
 
 
@@ -168,6 +191,11 @@ def test_require_sensor_bands_compares_resolved_names_in_order():
     with pytest.raises(ModelError, match=r"m takes the bands \(B2, B3, B4\)"):
         require_sensor_bands(
             SensorSpec(collection=s2, bands=("B4", "B3", "B2")), ("B2", "B3", "B4"), model="m"
+        )
+    # The fetch sends band names as written, and the provider has no "b2".
+    with pytest.raises(ModelError, match="takes the bands"):
+        require_sensor_bands(
+            SensorSpec(collection=s2, bands=("b2", "b3", "b4")), ("B2", "B3", "B4"), model="m"
         )
 
 

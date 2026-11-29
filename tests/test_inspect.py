@@ -111,6 +111,10 @@ def test_inspect_model_input_multiframe_reports_per_bin(monkeypatch):
 
     monkeypatch.setattr(inspect_mod, "create_provider_for_backend", _fake_provider_factory)
     monkeypatch.setattr(inspect_mod, "_get_embedder_cls", lambda name: _FakeEmbedder)
+    # resolve_sensor_for_model looks the model up to check the explicit sensor.
+    monkeypatch.setattr(
+        "rs_embed.tools.model_defaults.get_embedder_cls", lambda name: _FakeEmbedder
+    )
 
     out = inspect_mod.inspect_model_input(
         "fakemodel",
@@ -146,6 +150,10 @@ def test_inspect_model_input_single_frame_uses_resolved_temporal(monkeypatch):
 
     monkeypatch.setattr(inspect_mod, "create_provider_for_backend", _fake_provider_factory)
     monkeypatch.setattr(inspect_mod, "_get_embedder_cls", lambda name: _FakeEmbedder)
+    # resolve_sensor_for_model looks the model up to check the explicit sensor.
+    monkeypatch.setattr(
+        "rs_embed.tools.model_defaults.get_embedder_cls", lambda name: _FakeEmbedder
+    )
 
     out = inspect_mod.inspect_model_input(
         "fakemodel",

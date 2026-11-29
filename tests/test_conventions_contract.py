@@ -14,8 +14,8 @@ loudly during development instead of accruing silently:
    the duplication;
 5. on-the-fly embedders pool an ROI through ``shape.pool_for_output`` and
    crop grids through ``shape.crop_grid_for_output``, never by hand;
-6. on-the-fly embedders name a collection only in their input declarations
-   (``ModelInputSpec`` / ``SensorSpec``); fetches take it from the sensor.
+6. on-the-fly embedders name a collection only in their ``ModelInputSpec``;
+   fetches, meta and ``describe()`` take it from the sensor or the spec.
 """
 
 from __future__ import annotations
@@ -152,14 +152,14 @@ _OWN_COLLECTION_ROUTING = {"onthefly_satvision_toa.py"}
 
 
 def _declared_collection_ids(tree: ast.AST) -> set[int]:
-    """ids of the constants passed as ``collection=`` to ModelInputSpec/SensorSpec."""
+    """ids of the constants passed as ``collection=`` to ``ModelInputSpec``."""
     declared: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-        if name not in {"ModelInputSpec", "SensorSpec"}:
+        if name != "ModelInputSpec":
             continue
         for kw in node.keywords:
             if kw.arg == "collection" and isinstance(kw.value, ast.Constant):
@@ -167,7 +167,7 @@ def _declared_collection_ids(tree: ast.AST) -> set[int]:
     return declared
 
 
-def test_onthefly_embedders_name_collections_only_in_input_declarations():
+def test_onthefly_embedders_name_collections_only_in_input_specs():
     """A collection id written into a fetch call, a meta dict or ``describe()``
     drifts from the one the sensor carries: the direct path then fetches other
     data than the prefetch/export path, and meta and cache keys record the
@@ -186,8 +186,8 @@ def test_onthefly_embedders_name_collections_only_in_input_declarations():
             if _COLLECTION_ID.match(node.value) and id(node) not in declared
         ]
     assert not offenders, (
-        "Collection ids belong in ModelInputSpec(collection=...) / SensorSpec(collection=...); "
-        f"take them from the resolved sensor or input_spec elsewhere: {offenders}"
+        "Collection ids belong in ModelInputSpec(collection=...); take them from the "
+        f"resolved sensor or input_spec elsewhere: {offenders}"
     )
 
 

@@ -714,7 +714,7 @@ class ClayEmbedder(EmbedderBase):
                 name="provider_multiband_sr_raw_chw",
                 expected_channels=len(bands),
                 value_range=(0.0, 10000.0),
-                fill_value=0.0,
+                fill_value=float(ss.fill_value),
                 meta=check_meta,
             )
             if report is not None and (not report.get("ok", True)) and checks_should_raise(sensor):

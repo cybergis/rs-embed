@@ -646,6 +646,7 @@ class TerraMindEmbedder(EmbedderBase):
         source = None
         sensor_meta = None
         temporal_used: TemporalSpec | None = None
+        ss = self.resolve_input_sensor(sensor)
 
         if backend_l == "tensor":
             if input_chw is None:
@@ -668,7 +669,6 @@ class TerraMindEmbedder(EmbedderBase):
             provider = self._get_provider(backend)
             t = temporal_to_range(temporal)
             temporal_used = t
-            ss = self.resolve_input_sensor(sensor)
 
             scale_m = int(getattr(ss, "scale_m", 10))
             cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
@@ -823,9 +823,9 @@ class TerraMindEmbedder(EmbedderBase):
                 "backend='tensor' batch inference requires get_embeddings_batch_from_inputs(...)."
             )
 
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
         t = temporal_to_range(temporal)
-        ss = self.resolve_input_sensor(sensor)
 
         # Square-fetch each ROI; the per-item ROI window rides in geo_rois and is
         # forwarded as _roi_windows_geo so each item's grid is cropped back to it.
@@ -885,10 +885,10 @@ class TerraMindEmbedder(EmbedderBase):
         fill_value = 0.0
         source = None
         sensor_meta = None
+        ss = self.resolve_input_sensor(sensor)
         if uses_provider:
             self._get_provider(backend)
             t = temporal_to_range(temporal)
-            ss = self.resolve_input_sensor(sensor)
             scale_m = int(getattr(ss, "scale_m", 10))
             cloudy_pct = int(getattr(ss, "cloudy_pct", 30))
             composite = str(getattr(ss, "composite", "median"))

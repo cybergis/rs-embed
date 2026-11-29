@@ -864,11 +864,11 @@ class TerraFMBEmbedder(EmbedderBase):
             raise ModelError(
                 "backend='tensor' batch inference requires get_embeddings_batch_from_inputs(...)."
             )
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
 
         t = temporal_to_range(temporal)
 
-        ss = self.resolve_input_sensor(sensor)
         modality = str(ss.modality or "s2").lower()
         scale_m = int(ss.scale_m)
         composite = str(ss.composite)
@@ -951,10 +951,10 @@ class TerraFMBEmbedder(EmbedderBase):
 
         backend_l = backend.lower().strip()
         uses_provider = backend_l != "tensor"
+        ss = self.resolve_input_sensor(sensor)
         if uses_provider:
             self._get_provider(backend)
 
-        ss = self.resolve_input_sensor(sensor)
         modality = str(ss.modality or "s2").lower()
         scale_m = int(ss.scale_m)
         cloudy_pct = int(ss.cloudy_pct)

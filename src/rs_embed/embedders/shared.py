@@ -20,9 +20,9 @@ from ..core.embedding import Embedding
 from ..core.errors import ModelError
 from ..core.specs import OutputSpec, SensorSpec
 from ..providers import fetch as _provider_fetch
+from ..providers.gee_utils import resolve_band_aliases
 from ..tools.shape import crop_grid_for_output, pool_for_output, roi_is_full
 from ..tools.spatial import FULL_WINDOW
-from ..tools.user_data import canonical_band_names
 
 
 def reduce_tokens(tokens, pooling):
@@ -368,10 +368,11 @@ def require_sensor_bands(sensor: SensorSpec, expected: Sequence[str], *, model: 
     """Refuse a sensor whose bands differ from the bands ``model`` takes.
 
     The encoder reads channels by position, so the order counts. Names compare
-    after alias resolution: ``BLUE`` and ``B2`` are the same band.
+    after alias resolution (``BLUE`` and ``B2`` are the same band) and are
+    otherwise exact, since the fetch sends them to the provider as written.
     """
-    got = canonical_band_names(sensor.collection, tuple(sensor.bands))
-    want = canonical_band_names(sensor.collection, tuple(expected))
+    got = resolve_band_aliases(sensor.collection, tuple(str(b) for b in sensor.bands))
+    want = resolve_band_aliases(sensor.collection, tuple(str(b) for b in expected))
     if got != want:
         raise ModelError(
             f"{model} takes the bands ({', '.join(expected)}) in this order, but the sensor "
