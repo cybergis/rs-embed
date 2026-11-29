@@ -1097,6 +1097,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#normalization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Normalization
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2416,6 +2427,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#normalization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Normalization
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2607,7 +2629,7 @@
 </tr>
 <tr>
 <td>Default collection</td>
-<td><code>COPERNICUS/S2_SR_HARMONIZED</code></td>
+<td><code>COPERNICUS/S2_HARMONIZED</code> (S2 L1C); S2 L2A is accepted with a <code>ProductShiftWarning</code></td>
 </tr>
 <tr>
 <td>Default bands (order)</td>
@@ -2619,7 +2641,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code> override</td>
-<td><code>CHW</code>, <code>C == len(bands)</code>, raw SR <code>0..10000</code></td>
+<td><code>CHW</code>, <code>C == len(bands)</code>, raw DN <code>0..10000</code></td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2643,7 +2665,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><strong>required</strong>, <code>CHW</code>, raw SR <code>0..10000</code> — <strong>not</strong> pre-normalized <code>[0,1]</code></td>
+<td><strong>required</strong>, <code>CHW</code>, raw DN <code>0..10000</code> — <strong>not</strong> pre-normalized <code>[0,1]</code></td>
 </tr>
 <tr>
 <td><code>sensor.bands</code></td>
@@ -2674,13 +2696,13 @@
 </div>
 <h3 id="provider-path">Provider path<a class="headerlink" href="#provider-path" title="Permanent link">&para;</a></h3>
 <pre class="mermaid"><code>flowchart LR
-    FETCH["Fetch multiband\nS2 SR"] --&gt; PREP["Scale → per-band norm\n→ resize 224×224"]
+    FETCH["Fetch multiband\nS2 L1C"] --&gt; PREP["Satlas 8-bit scale → per-band norm\n→ resize 224×224"]
     PREP --&gt; FWD["DOFA forward\n(image, wavelengths)"]
     FWD --&gt; POOL["pooled: embedding vector"]
     FWD --&gt; GRID["grid: patch-token (D,H,W)"]</code></pre>
 <h3 id="tensor-path">Tensor path<a class="headerlink" href="#tensor-path" title="Permanent link">&para;</a></h3>
 <pre class="mermaid"><code>flowchart LR
-    INPUT["Read raw SR\ninput_chw"] --&gt; PREP["Reject [0,1] inputs\n→ provider-equiv norm\n→ resize 224×224"]
+    INPUT["Read raw DN\ninput_chw"] --&gt; PREP["Reject [0,1] inputs\n→ provider-equiv norm\n→ resize 224×224"]
     PREP --&gt; WL["Resolve wavelengths\n(sensor or infer from bands)"]
     WL --&gt; FWD["forward(image, wavelengths)"]
     FWD --&gt; POOL["pooled: embedding vector"]
@@ -2689,6 +2711,8 @@
 <p class="admonition-title">Fixed adapter behavior</p>
 <p>The current implementation fixes image size at <code>224</code>, and the official preprocessing path is defined for Sentinel-2 subsets of <code>B4,B3,B2,B5,B6,B7,B8,B11,B12</code>.</p>
 </div>
+<h3 id="normalization">Normalization<a class="headerlink" href="#normalization" title="Permanent link">&para;</a></h3>
+<p>DOFA's Sentinel-2 pretraining data is SatlasPretrain, which stores S2 L1C scenes as 8-bit PNGs: B4/B3/B2 come from ESA's true-colour image (TCI), whose 255 is L1C DN 3558, and every other band is <code>clip(DN / 32, 0, 255)</code>. DOFA standardizes those 8-bit values with per-band mean/std from its pretraining code. <code>rs-embed</code> puts raw DN on the same 8-bit scale (<code>DN × 255 / 3558</code> for B2/B3/B4, <code>DN / 32</code> for the rest, both clipped to <code>0..255</code>) and then applies DOFA's statistics; <code>meta</code> records <code>normalization_input_scale="satlas_l1c_u8"</code>. L2A input gets the same scaling, so it reaches the model darker in the visible bands than L1C would.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
@@ -2835,7 +2859,7 @@
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed</span><span class="w"> </span><span class="kn">import</span> <span class="n">SensorSpec</span>
 
 <span class="n">sensor</span> <span class="o">=</span> <span class="n">SensorSpec</span><span class="p">(</span>
-    <span class="n">collection</span><span class="o">=</span><span class="s2">"COPERNICUS/S2_SR_HARMONIZED"</span><span class="p">,</span>
+    <span class="n">collection</span><span class="o">=</span><span class="s2">"COPERNICUS/S2_HARMONIZED"</span><span class="p">,</span>
     <span class="n">bands</span><span class="o">=</span><span class="p">(</span><span class="s2">"B2"</span><span class="p">,</span> <span class="s2">"B3"</span><span class="p">,</span> <span class="s2">"B4"</span><span class="p">,</span> <span class="s2">"B8"</span><span class="p">),</span>
     <span class="n">scale_m</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
 <span class="p">)</span>
@@ -2850,7 +2874,7 @@
 <hr />
 <h2 id="reference">Reference<a class="headerlink" href="#reference" title="Permanent link">&para;</a></h2>
 <ul>
-<li>The tensor backend rejects inputs already in <code>[0,1]</code> — pass raw SR values (<code>0..10000</code>).</li>
+<li>The tensor backend rejects inputs already in <code>[0,1]</code> — pass raw DN (<code>0..10000</code>).</li>
 <li><code>wavelengths_um</code> must have exactly as many entries as input channels. If using non-standard bands, pass <code>sensor.wavelengths</code> explicitly.</li>
 <li>Only <code>base</code> and <code>large</code> variants exist; other values raise immediately.</li>
 </ul>
