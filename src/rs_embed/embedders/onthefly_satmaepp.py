@@ -463,6 +463,11 @@ class SatMAEPPEmbedder(EmbedderBase):
         m = getattr(sensor, "modality", None)
         return "s2_10b" if (m and str(m).strip().lower() == "s2_10b") else "rgb"
 
+    def input_spec_for_sensor(self, sensor: SensorSpec) -> ModelInputSpec | None:
+        if self._resolve_modality(sensor) == "s2_10b":
+            return SatMAEPPSentinel10Embedder.input_spec
+        return self.input_spec
+
     def _s2_delegate(self) -> SatMAEPPSentinel10Embedder:
         """Lazily build the Sentinel-2 10-band path that backs the s2_10b modality."""
         s2 = getattr(self, "_s2_delegate_cache", None)

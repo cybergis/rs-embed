@@ -233,7 +233,9 @@ embedder never leaks provider internals.
 If your model uses a fixed collection and band set, declare `input_spec` as a class attribute.
 The base `fetch_input()` does the provider call for you — no code to write.
 
-Name the product the model takes as input (`"s2_l2a"`, `"s2_l1c"`, ...; see `rs_embed.core.products`) with `ModelInputSpec.from_product`; the collection id comes from the product registry, and `input_spec.product` reads the product back. `describe()` can report the input with `**self.input_spec.describe_inputs()` (product, collection and bands).
+Name the product the model takes as input (`"s2_l2a"`, `"s2_l1c"`, ...; see `rs_embed.core.products`) with `ModelInputSpec.from_product`; the collection id comes from the product registry, and `input_spec.product` reads the product back. `describe()` can report the input with `**self.input_spec.describe_inputs()` (product, accepted products, collection and bands).
+
+If the model also works on another product of the same sensor family (for example S2 L2A input for a model trained on L1C), list it in `accepts=("s2_l2a",)`: user data of that product then runs with a `ProductShiftWarning` instead of being refused. An embedder that hands some modalities to another input branch overrides `input_spec_for_sensor(sensor)` to return that branch's spec, so the product and `accepts` of the right branch apply.
 
 ```python
 from rs_embed.core.specs import ModelInputSpec

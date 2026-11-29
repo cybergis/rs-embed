@@ -48,7 +48,7 @@ UserData(
 UserData.from_raster(path, *, collection, bands=None, temporal=None)  # reads pixels + crs + transform
 ```
 
-**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now.
+**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now (see [Products](#products)).
 
 **`bands` may be omitted only for the canonical case.** An S2 L2A declaration with exactly 12 channels defaults to the canonical order `B1, B2, B3, B4, B5, B6, B7, B8, B8A, B9, B11, B12`, and an S2 L1C declaration with exactly 13 channels to the same order with `B10` after `B9`. Any other channel count, order, or collection must name its bands — band identity is never guessed from channel count.
 
@@ -129,7 +129,21 @@ report = list_models_for_data(data)
 [r["model"] for r in report if r["compatible"]]
 ```
 
-Runs the same matching against every catalog model without loading weights. Each entry has `model`, `compatible`, `bands_used`, and `reason` (why the model is incompatible).
+Runs the same matching against every catalog model without loading weights. Each entry has `model`, `compatible` (every check passes), `match` (how the declared product matches the model's, `"exact"`, `"accepted"` or `"incompatible"`, see [Products](#products), whether or not the other checks pass), `warning` (set for an accepted substitute), `bands_used`, and `reason` (why the model is incompatible).
+
+---
+
+## Products
+
+`collection` names a product (see `rs_embed.core.products`): S2 L1C (`s2_l1c`, top-of-atmosphere reflectance), S2 L2A (`s2_l2a`, surface reflectance), S1 GRD in dB (`s1_grd`) or linear power (`s1_grd_float`). Each model takes one product per modality, and may also accept others of the same sensor family. A declaration matches a model in one of three ways:
+
+| Match | When | Result |
+| ----- | ---- | ------ |
+| `exact` | The data is the model's own product | Runs |
+| `accepted` | The model also accepts the data's product | Runs with a `ProductShiftWarning`: the model was built for its own product, so embeddings may differ |
+| `incompatible` | Any other product | `ModelError` naming the model's product and the ones it accepts |
+
+`meta["user_input"]` records `product` (the data's), `model_product` (the model's) and `product_match`; `meta["source"]` and `meta["product"]` describe the data that was embedded.
 
 ---
 
@@ -157,7 +171,8 @@ User data follows the package-wide `input_prep` policy, defaulting to **`"tile"`
 | --------- | ------ |
 | Declaration covers all model bands | Accepted; channels sliced/reordered |
 | Missing band(s) | `ModelError` listing the missing band names |
-| Collection mismatch | `ModelError` (raw units differ across collections) |
+| Data of a product the model accepts as a substitute | Runs with a `ProductShiftWarning` |
+| Data of any other product | `ModelError` naming the model's product and the products it accepts |
 | Precomputed model | `ModelError` (no imagery input) |
 | Channel count ≠ declared bands | `SpecError` from `UserData.validate()` |
 | `bands=None` outside the canonical case | `SpecError` (declare bands explicitly) |

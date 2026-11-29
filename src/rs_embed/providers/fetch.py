@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..core.errors import ModelError, ProviderError
-from ..core.products import collection_for_product
+from ..core.products import collection_for_product, product_for_collection
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
 from .base import ProviderBase
 
@@ -164,6 +164,18 @@ def s1_collection_id(use_float_linear: bool) -> str:
     S1 fetch helpers take this flag, not ``sensor.collection``.
     """
     return collection_for_product("s1_grd_float" if bool(use_float_linear) else "s1_grd")
+
+
+def fetched_collection(sensor: SensorSpec) -> str:
+    """The collection a provider fetches for ``sensor``.
+
+    That is ``sensor.collection``, except for Sentinel-1, whose fetch picks
+    the collection from ``use_float_linear`` (:func:`s1_collection_id`).
+    """
+    product = product_for_collection(sensor.collection)
+    if product is not None and product.family == "s1":
+        return s1_collection_id(sensor.use_float_linear)
+    return sensor.collection
 
 
 def _require_s1_support(provider: ProviderBase, method: str) -> None:
