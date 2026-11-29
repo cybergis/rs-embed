@@ -27,13 +27,15 @@
 | --------------------- | ----------------------------------------------------------- |
 | Backend               | provider only (`gee` / `auto`)                              |
 | `TemporalSpec`        | `range` recommended (normalized via shared helper)          |
-| Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                               |
+| Default collection    | `COPERNICUS/S2_HARMONIZED` (S2 L1C); S2 L2A is accepted with a `ProductShiftWarning` |
 | Default bands (order) | `B4, B3, B2`                                                |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`         |
-| `input_chw`           | `CHW`, `C=3` in `(B4,B3,B2)` order, raw SR `0..10000`       |
+| `input_chw`           | `CHW`, `C=3` in `(B4,B3,B2)` order, raw DN `0..10000`       |
 | Side inputs           | none (but checkpoint/arch/feature-source settings matter)   |
 
 The adapter clips NaN/Inf values and converts the normalized result to `uint8` RGB before backbone preprocessing.
+
+WildSAT was trained on SatlasPretrain's Sentinel-2 `tci` PNGs: ESA's 8-bit true-colour image of S2 L1C, in which 255 is DN 3558 (reflectance 0.3558). Its training and evaluation loaders divide by 255 and then apply what they call min-max normalization, `image - min(image)` followed by `/ max(max(image), 1)`; on a `0..1` image the divisor is 1, so the step only removes the image's minimum. The default rendering, `RS_EMBED_WILDSAT_NORM=tci`, does the same with raw DN: `clip(DN × 255 / 3558, 0, 255)` as 8-bit, resized, minus the image minimum. `minmax` (the previous default) instead stretches each tile between its own darkest and brightest value; `unit_scale` maps DN `0..10000` to `0..255`. L2A input gets the same TCI gain, so it reaches the model darker than L1C would.
 
 ---
 
@@ -44,7 +46,7 @@ The adapter clips NaN/Inf values and converts the normalized result to `uint8` R
 
 ```mermaid
 flowchart LR
-    INPUT["S2 RGB"] --> PREP["Normalize → uint8\n→ resize 224×224"]
+    INPUT["S2 L1C RGB"] --> PREP["TCI gain → uint8\n→ resize 224×224"]
     PREP --> LOAD["Load backbone\n(vitb16/resnet50/swint)"]
     LOAD --> FS{Feature source}
     FS -- image_head --> VEC["pooled: decoder vector"]
@@ -110,7 +112,7 @@ emb = get_embedding(
 | ------------------------------------- | ------------ | ----------------------------------------------------------------------- |
 | `RS_EMBED_WILDSAT_ARCH`               | `auto`       | Backbone arch hint (`vitb16`, `resnet50`, `swint`, or `auto`); overridden by `variant` in `model_config` |
 | `RS_EMBED_WILDSAT_IMG`                | `224`        | Resize target image size                                                |
-| `RS_EMBED_WILDSAT_NORM`               | `minmax`     | `minmax`, `unit_scale`, or `none`                                       |
+| `RS_EMBED_WILDSAT_NORM`               | `tci`        | `tci`, `minmax`, `unit_scale`, or `none`                                |
 | `RS_EMBED_WILDSAT_FEATURE`            | `image_head` | Feature source: `auto`, `image_head`, `backbone`                        |
 | `RS_EMBED_WILDSAT_IMAGE_BRANCH`       | `3`          | Preferred decoder branch for image head extraction                      |
 | `RS_EMBED_WILDSAT_POOLED_FROM_TOKENS` | `0`          | If true and ViT tokens available, pooled output uses token pooling      |
@@ -174,7 +176,7 @@ emb = get_embedding(
 ```python
 # Example (shell):
 export RS_EMBED_WILDSAT_FEATURE=image_head
-export RS_EMBED_WILDSAT_NORM=minmax
+export RS_EMBED_WILDSAT_NORM=tci
 export RS_EMBED_WILDSAT_GRID_FROM_TOKENS=1
 ```
 

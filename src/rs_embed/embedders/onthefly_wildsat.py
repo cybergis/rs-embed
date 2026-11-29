@@ -54,6 +54,7 @@ from .shared import (
     module_vector_head,
     pool_from_tokens,
     resize_rgb_u8,
+    s2_l1c_tci_u8,
     tokens_to_grid_dhw,
     verify_loaded_params,
 )
@@ -87,6 +88,10 @@ _WILDSAT_VARIANT_SPECS: dict[str, dict[str, str]] = {
 }
 
 _WILDSAT_DEFAULT_VARIANT = "vitb16"
+# WildSAT trains on SatlasPretrain's 8-bit Sentinel-2 TCI PNGs (ESA's L1C
+# true-colour image); "tci" renders raw DN the same way, then applies
+# WildSAT's own per-image min subtraction.
+_WILDSAT_DEFAULT_NORM = "tci"
 _WILDSAT_DEFAULT_GDRIVE_FILE_ID = _WILDSAT_VARIANT_SPECS[_WILDSAT_DEFAULT_VARIANT]["gdrive_id"]
 _WILDSAT_DEFAULT_CKPT_FILENAME = _WILDSAT_VARIANT_SPECS[_WILDSAT_DEFAULT_VARIANT]["filename"]
 _WILDSAT_DEFAULT_CACHE_DIR = "~/.cache/rs_embed/wildsat"
@@ -589,10 +594,18 @@ def _raw_chw_to_rgb_u8(raw_chw: np.ndarray, *, image_size: int, norm_mode: str) 
 
     x = np.asarray(raw_chw, dtype=np.float32)
     x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-    x = np.clip(x, 0.0, 10000.0) / 10000.0
 
     mode = str(norm_mode).lower().strip()
+    if mode == "tci":
+        rgb_u8 = s2_l1c_tci_u8(x).transpose(1, 2, 0).astype(np.uint8)
+        rgb_u8 = resize_rgb_u8(rgb_u8, int(image_size))
+        # WildSAT's "min-max normalization" (dataset/satlas_sentinel.py and its
+        # eval loaders): image - min(image), then / max(max(image), 1). On a
+        # 0..1 image the divisor is 1, so only the image minimum is removed;
+        # on uint8 that is the same subtraction.
+        return rgb_u8 - rgb_u8.min()
     if mode in {"minmax", "per_tile_minmax", "tile_minmax"}:
+        x = np.clip(x, 0.0, 10000.0) / 10000.0
         lo = float(np.min(x))
         hi = float(np.max(x))
         if hi - lo > 1e-6:
@@ -600,11 +613,11 @@ def _raw_chw_to_rgb_u8(raw_chw: np.ndarray, *, image_size: int, norm_mode: str) 
         else:
             x = np.zeros_like(x, dtype=np.float32)
     elif mode in {"unit", "unit_scale", "reflectance", "none", "raw"}:
-        pass
+        x = np.clip(x, 0.0, 10000.0) / 10000.0
     else:
         raise ModelError(
             f"Unknown WildSAT normalization mode '{norm_mode}'. "
-            "Use one of: minmax, unit_scale, none."
+            "Use one of: tci, minmax, unit_scale, none."
         )
 
     rgb_u8 = np.clip(x.transpose(1, 2, 0) * 255.0, 0.0, 255.0).astype(np.uint8)
@@ -917,8 +930,10 @@ class WildSATEmbedder(EmbedderBase):
     # rectangular ROI to a square of real imagery; the ViT token grid (when
     # available) is cropped back to the ROI.
     _requires_square_input = True
+    # SatlasPretrain's TCI is S2 L1C; L2A runs with a ProductShiftWarning.
     input_spec = ModelInputSpec.from_product(
-        "s2_l2a",
+        "s2_l1c",
+        accepts=("s2_l2a",),
         bands=("B4", "B3", "B2"),
         scale_m=10,
         cloudy_pct=30,
@@ -958,7 +973,7 @@ class WildSATEmbedder(EmbedderBase):
                 "cloudy_pct": 30,
                 "composite": "median",
                 "image_size": self.DEFAULT_IMAGE_SIZE,
-                "normalization": "minmax",
+                "normalization": _WILDSAT_DEFAULT_NORM,
                 "feature": "image_head",
                 "auto_download_ckpt": True,
                 "default_ckpt_file": _WILDSAT_DEFAULT_CKPT_FILENAME,
@@ -1013,7 +1028,7 @@ class WildSATEmbedder(EmbedderBase):
 
         arch_hint = _WILDSAT_VARIANT_SPECS[variant]["arch"]
         image_size = int(os.environ.get("RS_EMBED_WILDSAT_IMG", str(self.DEFAULT_IMAGE_SIZE)))
-        norm_mode = os.environ.get("RS_EMBED_WILDSAT_NORM", "minmax").strip()
+        norm_mode = os.environ.get("RS_EMBED_WILDSAT_NORM", _WILDSAT_DEFAULT_NORM).strip()
         feature_source = os.environ.get("RS_EMBED_WILDSAT_FEATURE", "image_head").strip()
         prefer_branch = int(os.environ.get("RS_EMBED_WILDSAT_IMAGE_BRANCH", "3"))
         pooled_from_tokens = os.environ.get("RS_EMBED_WILDSAT_POOLED_FROM_TOKENS", "0").strip() in {
@@ -1183,7 +1198,7 @@ class WildSATEmbedder(EmbedderBase):
         ckpt_path = _resolve_wildsat_ckpt_path_for_variant(variant)
         arch_hint = _WILDSAT_VARIANT_SPECS[variant]["arch"]
         image_size = int(os.environ.get("RS_EMBED_WILDSAT_IMG", str(self.DEFAULT_IMAGE_SIZE)))
-        norm_mode = os.environ.get("RS_EMBED_WILDSAT_NORM", "minmax").strip()
+        norm_mode = os.environ.get("RS_EMBED_WILDSAT_NORM", _WILDSAT_DEFAULT_NORM).strip()
         feature_source = os.environ.get("RS_EMBED_WILDSAT_FEATURE", "image_head").strip()
         prefer_branch = int(os.environ.get("RS_EMBED_WILDSAT_IMAGE_BRANCH", "3"))
         pooled_from_tokens = os.environ.get("RS_EMBED_WILDSAT_POOLED_FROM_TOKENS", "0").strip() in {
