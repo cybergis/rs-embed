@@ -46,11 +46,13 @@ from .shared import (
     build_vit_patch_embedding,
     hf_hub_download_cache_first,
     module_vector_head,
+    satlas_s2_u8,
     verify_loaded_params,
 )
 
 # -----------------------------
-# Defaults: Sentinel-2 SR (official DOFA 9-band order)
+# Defaults: Sentinel-2 (official DOFA 9-band order: SatlasPretrain's TCI, then
+# B5..B8, B11, B12)
 # -----------------------------
 _DOFA_S2_BANDS = [
     "B4",
@@ -166,19 +168,19 @@ def _normalize_dofa_input_chw(
     if min_v >= 0.0 and max_v <= 2.0:
         raise ModelError(
             f"{input_name} appears already normalized (min={min_v:.4f}, max={max_v:.4f}). "
-            "DOFA now expects raw Sentinel-2 SR values in approximately [0,10000]."
+            "DOFA expects raw Sentinel-2 DN in approximately [0,10000]."
         )
 
     mean, std = stats
     std = np.maximum(std, 1e-6)
-    # Official DOFA demo normalizes uint8-like Sentinel-2 values using per-band
-    # statistics. Convert raw SR reflectance to the same 0..255-like scale first.
-    x = np.clip(x / 10000.0, 0.0, 1.0) * 255.0
+    # DOFA was pretrained on SatlasPretrain's 8-bit S2 PNGs and standardizes
+    # them with per-band statistics; put raw DN on that 8-bit scale first.
+    x = satlas_s2_u8(x, bands)
     x = (x - mean[:, None, None]) / std[:, None, None]
     meta = {
         "normalization": "official_dofa_s2_stats",
-        "normalization_source": "zhu_xlab_dofa_readme_demo",
-        "normalization_input_scale": "raw_sr_0_10000_to_0_255",
+        "normalization_source": "zhu_xlab_dofa_pretraining_satlas_s2",
+        "normalization_input_scale": "satlas_l1c_u8",
     }
     return x.astype(np.float32, copy=False), meta
 
@@ -208,7 +210,7 @@ def _resize_chw(
 
 
 # -----------------------------
-# Provider fetch (raw SR values)
+# Provider fetch (raw DN)
 # -----------------------------
 def _fetch_provider_multiband_sr_chw(
     provider: ProviderBase,
@@ -677,7 +679,8 @@ class DOFAEmbedder(EmbedderBase):
     """
     DOFA embeddings.
 
-    - backend="provider"/"auto": ROI -> S2 SR -> resize to 224 -> DOFA -> pooled/grid
+    - backend="provider"/"auto": ROI -> S2 L1C -> Satlas 8-bit scale -> DOFA stats
+      -> resize to 224 -> DOFA -> pooled/grid
     - backend="tensor": input_chw (CHW) -> resize to 224 -> DOFA
 
     Output:
@@ -692,8 +695,11 @@ class DOFAEmbedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 8
     DEFAULT_BATCH_CUDA = 64
 
+    # DOFA's Sentinel-2 pretraining data is SatlasPretrain, built from S2 L1C;
+    # L2A runs with a ProductShiftWarning and the same 8-bit scaling.
     input_spec = ModelInputSpec.from_product(
-        "s2_l2a",
+        "s2_l1c",
+        accepts=("s2_l2a",),
         bands=tuple(_DOFA_S2_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -861,7 +867,7 @@ class DOFAEmbedder(EmbedderBase):
                     default_value=float(ss.fill_value),
                 )
             else:
-                # input_chw expected to be raw SR values (0..10000) in band order `bands`
+                # input_chw expected to be raw DN (0..10000) in band order `bands`
                 if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(bands):
                     raise ModelError(
                         f"input_chw must be CHW with {len(bands)} bands for DOFA, got {getattr(input_chw, 'shape', None)}"
@@ -1078,7 +1084,7 @@ class DOFAEmbedder(EmbedderBase):
                     f"input_chw must be CHW with {len(bands)} bands for DOFA, got "
                     f"{getattr(input_chw, 'shape', None)} at index={i}"
                 )
-            x_chw, _ = _normalize_dofa_input_chw(
+            x_chw, norm_meta = _normalize_dofa_input_chw(
                 input_chw,
                 bands=bands,
                 input_name=f"input_chw[{i}]",
@@ -1131,9 +1137,7 @@ class DOFAEmbedder(EmbedderBase):
                         "token_meta": tmeta,
                         "batch_infer": True,
                         "input_override": True,
-                        "normalization": "official_dofa_s2_stats",
-                        "normalization_source": "zhu_xlab_dofa_readme_demo",
-                        "normalization_input_scale": "raw_sr_0_10000_to_0_255",
+                        **norm_meta,
                         **mmeta,
                         "raw_chw_shape": tuple(input_chws[i].shape),
                     },

@@ -28,10 +28,10 @@
     | Field                 | Value                                                                      |
     | --------------------- | -------------------------------------------------------------------------- |
     | `TemporalSpec`        | **required** `TemporalSpec.range(start, end)`                              |
-    | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                              |
+    | Default collection    | `COPERNICUS/S2_HARMONIZED` (S2 L1C); S2 L2A is accepted with a `ProductShiftWarning` |
     | Default bands (order) | `B4, B3, B2, B5, B6, B7, B8, B11, B12` (official DOFA S2 9-band order)     |
     | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`      |
-    | `input_chw` override  | `CHW`, `C == len(bands)`, raw SR `0..10000`                                |
+    | `input_chw` override  | `CHW`, `C == len(bands)`, raw DN `0..10000`                                |
     | Side inputs           | **required** `wavelengths_um` (µm, one per channel)                        |
 
 === "Tensor backend (`tensor`)"
@@ -39,7 +39,7 @@
     | Field          | Value                                                                                 |
     | -------------- | ------------------------------------------------------------------------------------- |
     | `TemporalSpec` | ignored (no provider fetch)                                                           |
-    | `input_chw`    | **required**, `CHW`, raw SR `0..10000` — **not** pre-normalized `[0,1]`               |
+    | `input_chw`    | **required**, `CHW`, raw DN `0..10000` — **not** pre-normalized `[0,1]`               |
     | `sensor.bands` | **required** — gates the official per-band preprocessing path                         |
     | Side inputs    | **required** `wavelengths_um`, or inferable from `sensor.bands` for known S2 subsets  |
     | Batch API      | use `get_embeddings_batch_from_inputs(...)` for batched tensor inputs                 |
@@ -58,7 +58,7 @@
 
 ```mermaid
 flowchart LR
-    FETCH["Fetch multiband\nS2 SR"] --> PREP["Scale → per-band norm\n→ resize 224×224"]
+    FETCH["Fetch multiband\nS2 L1C"] --> PREP["Satlas 8-bit scale → per-band norm\n→ resize 224×224"]
     PREP --> FWD["DOFA forward\n(image, wavelengths)"]
     FWD --> POOL["pooled: embedding vector"]
     FWD --> GRID["grid: patch-token (D,H,W)"]
@@ -68,7 +68,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    INPUT["Read raw SR\ninput_chw"] --> PREP["Reject [0,1] inputs\n→ provider-equiv norm\n→ resize 224×224"]
+    INPUT["Read raw DN\ninput_chw"] --> PREP["Reject [0,1] inputs\n→ provider-equiv norm\n→ resize 224×224"]
     PREP --> WL["Resolve wavelengths\n(sensor or infer from bands)"]
     WL --> FWD["forward(image, wavelengths)"]
     FWD --> POOL["pooled: embedding vector"]
@@ -77,6 +77,10 @@ flowchart LR
 
 !!! note "Fixed adapter behavior"
     The current implementation fixes image size at `224`, and the official preprocessing path is defined for Sentinel-2 subsets of `B4,B3,B2,B5,B6,B7,B8,B11,B12`.
+
+### Normalization
+
+DOFA's Sentinel-2 pretraining data is SatlasPretrain, which stores S2 L1C scenes as 8-bit PNGs: B4/B3/B2 come from ESA's true-colour image (TCI), whose 255 is L1C DN 3558, and every other band is `clip(DN / 32, 0, 255)`. DOFA standardizes those 8-bit values with per-band mean/std from its pretraining code. `rs-embed` puts raw DN on the same 8-bit scale (`DN × 255 / 3558` for B2/B3/B4, `DN / 32` for the rest, both clipped to `0..255`) and then applies DOFA's statistics; `meta` records `normalization_input_scale="satlas_l1c_u8"`. L2A input gets the same scaling, so it reaches the model darker in the visible bands than L1C would.
 
 ---
 
@@ -181,7 +185,7 @@ emb = get_embedding(
 from rs_embed import SensorSpec
 
 sensor = SensorSpec(
-    collection="COPERNICUS/S2_SR_HARMONIZED",
+    collection="COPERNICUS/S2_HARMONIZED",
     bands=("B2", "B3", "B4", "B8"),
     scale_m=10,
 )
@@ -199,6 +203,6 @@ sensor = SensorSpec(
 
 ## Reference
 
-- The tensor backend rejects inputs already in `[0,1]` — pass raw SR values (`0..10000`).
+- The tensor backend rejects inputs already in `[0,1]` — pass raw DN (`0..10000`).
 - `wavelengths_um` must have exactly as many entries as input channels. If using non-standard bands, pass `sensor.wavelengths` explicitly.
 - Only `base` and `large` variants exist; other values raise immediately.
