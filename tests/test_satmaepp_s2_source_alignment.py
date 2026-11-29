@@ -3,11 +3,11 @@ import numpy as np
 from rs_embed.core.specs import OutputSpec, PointBuffer, TemporalSpec
 from rs_embed.embedders.onthefly_satmaepp_s2 import (
     SatMAEPPSentinel10Embedder,
-    _fetch_s2_sr_10_raw_chw,
+    _fetch_s2_10_raw_chw,
 )
 
 
-def test_fetch_s2_sr_10_raw_chw_preserves_source_values(monkeypatch):
+def test_fetch_s2_10_raw_chw_preserves_source_values(monkeypatch):
     import rs_embed.embedders.onthefly_satmaepp_s2 as satpp_s2
 
     raw = np.zeros((10, 2, 2), dtype=np.float32)
@@ -26,7 +26,7 @@ def test_fetch_s2_sr_10_raw_chw_preserves_source_values(monkeypatch):
     monkeypatch.setattr(satpp_s2, "_fetch_collection_patch_chw", _fake_fetch)
 
     sensor = SatMAEPPSentinel10Embedder.input_spec.to_sensor_spec()
-    out = _fetch_s2_sr_10_raw_chw(
+    out = _fetch_s2_10_raw_chw(
         provider=object(),
         spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=256),
         temporal=TemporalSpec.year(2020),

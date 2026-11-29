@@ -60,9 +60,9 @@ def ensure_torch() -> None:
         raise ModelError("This embedder requires torch installed.") from e
 
 
-# SatMAE++ Sentinel branch in source repo drops [B1, B9, B10] and uses 10 channels.
-# GEE S2 SR does not expose B10, so we directly fetch the final 10-channel subset.
-_S2_SR_10_BANDS = (
+# SatMAE++ Sentinel branch in source repo drops [B1, B9, B10] and uses 10 channels,
+# so only those 10 are fetched.
+_S2_10_BANDS = (
     "B2",
     "B3",
     "B4",
@@ -290,7 +290,7 @@ def _load_satmaepp_s2_cached(
         model = factory(
             img_size=int(image_size),
             patch_size=int(patch_size),
-            in_chans=len(_S2_SR_10_BANDS),
+            in_chans=len(_S2_10_BANDS),
             channel_groups=_S2_10_CHANNEL_GROUPS,
             spatial_mask=False,
             norm_pix_loss=False,
@@ -333,7 +333,7 @@ def _load_satmaepp_s2_cached(
         "model_fn": str(model_fn),
         "image_size": int(image_size),
         "patch_size": int(patch_size),
-        "in_chans": len(_S2_SR_10_BANDS),
+        "in_chans": len(_S2_10_BANDS),
         "channel_groups": tuple(tuple(int(i) for i in g) for g in _S2_10_CHANNEL_GROUPS),
         **wstats,
         "torch_weights_only": bool(_env_bool("RS_EMBED_SATMAEPP_S2_WEIGHTS_ONLY", False)),
@@ -365,9 +365,9 @@ def _load_satmaepp_s2(
 
 
 def _sentinel_to_uint8_hwc(raw_chw_10: np.ndarray) -> np.ndarray:
-    if raw_chw_10.ndim != 3 or int(raw_chw_10.shape[0]) != len(_S2_SR_10_BANDS):
+    if raw_chw_10.ndim != 3 or int(raw_chw_10.shape[0]) != len(_S2_10_BANDS):
         raise ModelError(
-            f"SatMAE++ Sentinel expects CHW with {len(_S2_SR_10_BANDS)} bands, got {getattr(raw_chw_10, 'shape', None)}"
+            f"SatMAE++ Sentinel expects CHW with {len(_S2_10_BANDS)} bands, got {getattr(raw_chw_10, 'shape', None)}"
         )
     x = raw_chw_10.astype(np.float32, copy=False).transpose(1, 2, 0)
     min_v = (_SENTINEL_MEAN_10 - 2.0 * _SENTINEL_STD_10).reshape(1, 1, -1)
@@ -403,10 +403,10 @@ def _satmaepp_s2_preprocess_tensor_batch(raw_chw_batch: list[np.ndarray], *, ima
     for i, raw_chw in enumerate(raw_chw_batch):
         hwc_u8 = _sentinel_to_uint8_hwc(raw_chw)
         x = preprocess(hwc_u8)
-        if x.ndim != 3 or int(x.shape[0]) != len(_S2_SR_10_BANDS):
+        if x.ndim != 3 or int(x.shape[0]) != len(_S2_10_BANDS):
             raise ModelError(
                 f"SatMAE++ Sentinel preprocess returned shape={tuple(x.shape)} at index={i}; "
-                f"expected [{len(_S2_SR_10_BANDS)},H,W]."
+                f"expected [{len(_S2_10_BANDS)},H,W]."
             )
         xs.append(x)
     return torch.stack(xs, dim=0)
@@ -559,7 +559,7 @@ def _build_satmaepp_s2_embedding(
     raise ModelError(f"Unknown output mode: {output.mode}")
 
 
-def _fetch_s2_sr_10_raw_chw(
+def _fetch_s2_10_raw_chw(
     provider: ProviderBase,
     spatial: SpatialSpec,
     temporal: TemporalSpec,
@@ -573,10 +573,10 @@ def _fetch_s2_sr_10_raw_chw(
         **sensor_fetch_kwargs(sensor),
     )
     arr = np.asarray(raw, dtype=np.float32)
-    if arr.ndim != 3 or int(arr.shape[0]) != len(_S2_SR_10_BANDS):
+    if arr.ndim != 3 or int(arr.shape[0]) != len(_S2_10_BANDS):
         raise ModelError(
             f"Provider fetch returned shape={getattr(arr, 'shape', None)}; "
-            f"expected [{len(_S2_SR_10_BANDS)},H,W]."
+            f"expected [{len(_S2_10_BANDS)},H,W]."
         )
     return arr
 
@@ -591,7 +591,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
     ``model_name="satmaepp"`` so emitted metadata is labelled under the single
     public model name.
 
-    Input bands (S2 SR): B2,B3,B4,B5,B6,B7,B8,B8A,B11,B12
+    Input bands (S2 L1C, as fMoW-Sentinel): B2,B3,B4,B5,B6,B7,B8,B8A,B11,B12
     Source alignment:
       - grouped-channel encoder with groups ((0,1,2,6),(3,4,5,7),(8,9))
       - SentinelNormalize(mean/std) -> ToTensor -> Resize -> CenterCrop (eval-style)
@@ -607,9 +607,11 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
     _requires_square_input = True
     _fixed_input_bands = True
 
+    # fMoW-Sentinel is S2 L1C; L2A runs with a ProductShiftWarning.
     input_spec = ModelInputSpec.from_product(
-        "s2_l2a",
-        bands=tuple(_S2_SR_10_BANDS),
+        "s2_l1c",
+        accepts=("s2_l2a",),
+        bands=tuple(_S2_10_BANDS),
         scale_m=10,
         cloudy_pct=30,
         image_size=96,
@@ -742,16 +744,16 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
         t = temporal_to_range(temporal)
         if input_chw is None:
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
-            raw_chw = _fetch_s2_sr_10_raw_chw(
+            raw_chw = _fetch_s2_10_raw_chw(
                 provider=self._get_provider(backend),
                 spatial=spatial,
                 temporal=t,
                 sensor=sensor,
             )
         else:
-            if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(_S2_SR_10_BANDS):
+            if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(_S2_10_BANDS):
                 raise ModelError(
-                    f"input_chw must be CHW with {len(_S2_SR_10_BANDS)} bands for satmaepp_s2_10b, "
+                    f"input_chw must be CHW with {len(_S2_10_BANDS)} bands for satmaepp_s2_10b, "
                     f"got {getattr(input_chw, 'shape', None)}"
                 )
             raw_chw = np.asarray(input_chw, dtype=np.float32)
@@ -786,7 +788,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
             extra={
                 "tokens_kind": "tokens_forward_encoder_group_channel",
                 "tokens_shape": tuple(tokens.shape),
-                "bands": tuple(_S2_SR_10_BANDS),
+                "bands": tuple(_S2_10_BANDS),
                 "channel_groups": tuple(
                     tuple(int(i) for i in grp) for grp in _S2_10_CHANNEL_GROUPS
                 ),
@@ -849,7 +851,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
         # collecting the ROI window per item so each token grid is cropped back.
         raws, geo_rois = square_fetch_batch(
             spatials,
-            lambda sq: _fetch_s2_sr_10_raw_chw(
+            lambda sq: _fetch_s2_10_raw_chw(
                 provider=provider,
                 spatial=sq,
                 temporal=t,
@@ -898,7 +900,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
                     extra={
                         "tokens_kind": "tokens_forward_encoder_group_channel",
                         "tokens_shape": tuple(tokens.shape),
-                        "bands": tuple(_S2_SR_10_BANDS),
+                        "bands": tuple(_S2_10_BANDS),
                         "channel_groups": tuple(
                             tuple(int(i) for i in grp) for grp in _S2_10_CHANNEL_GROUPS
                         ),
@@ -966,9 +968,9 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
 
         raws: list[np.ndarray] = []
         for i, input_chw in enumerate(input_chws):
-            if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(_S2_SR_10_BANDS):
+            if input_chw.ndim != 3 or int(input_chw.shape[0]) != len(_S2_10_BANDS):
                 raise ModelError(
-                    f"input_chw must be CHW with {len(_S2_SR_10_BANDS)} bands for satmaepp_s2_10b, "
+                    f"input_chw must be CHW with {len(_S2_10_BANDS)} bands for satmaepp_s2_10b, "
                     f"got {getattr(input_chw, 'shape', None)} at index={i}"
                 )
             raw = np.asarray(input_chw, dtype=np.float32)
@@ -1024,7 +1026,7 @@ class SatMAEPPSentinel10Embedder(EmbedderBase):
                     extra={
                         "tokens_kind": "tokens_forward_encoder_group_channel",
                         "tokens_shape": tuple(tokens.shape),
-                        "bands": tuple(_S2_SR_10_BANDS),
+                        "bands": tuple(_S2_10_BANDS),
                         "channel_groups": tuple(
                             tuple(int(i) for i in grp) for grp in _S2_10_CHANNEL_GROUPS
                         ),

@@ -27,13 +27,15 @@
 | --------------------- | -------------------------------------------------------------------------------------------------- |
 | Backend               | provider (`auto` recommended in public API)                                                        |
 | `TemporalSpec`        | `range` recommended — `T` is derived from the window (see [Temporal Sampling](#temporal-sampling)) |
-| Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                                      |
+| Default collection    | `COPERNICUS/S2_HARMONIZED` (S2 L1C, as Galileo was pretrained); S2 L2A is accepted with a `ProductShiftWarning` |
 | Default bands (order) | `B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12` (10-band)                                              |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`                              |
-| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw SR `0..10000` |
+| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw DN `0..10000` |
 | Side inputs           | **required** `months` `[1,T]` — derived from frame-bin midpoints, or forced via `RS_EMBED_GALILEO_MONTH` |
 
 `T` is window-adaptive by default (see [Temporal Sampling](#temporal-sampling)); pin it manually with `RS_EMBED_GALILEO_FRAMES` or `n_frames=`. `image_size % patch_size == 0` is a hard constraint — see [Preprocessing Pipeline](#preprocessing-pipeline).
+
+Galileo was pretrained on S2 L1C (top-of-atmosphere reflectance, GEE `S2_HARMONIZED`), and its normalization statistics are L1C statistics, so `rs-embed` fetches L1C by default. To fetch S2 L2A instead, pass `fetch=FetchSpec(product="s2_l2a")`; L2A user data is accepted too. Both give a `ProductShiftWarning`, since atmospheric correction shifts every band away from what the model saw in pretraining. Fetched S2 values are clipped to `0..10000`, which only affects very bright L1C pixels such as clouds and snow.
 
 ---
 
@@ -85,7 +87,7 @@ flowchart LR
 !!! warning "Constraint"
     `image_size % patch_size == 0` is required.
 
-**Normalization.** The default, `official_stats`, applies Galileo's pretraining normalization to each S2 band: `(x - (mean - 2·std)) / (4·std)`, with mean and std from Galileo's pretraining statistics. This is what upstream `train.py` and `eval.py` use. `none` passes raw SR (`0..10000`) to the encoder, which Galileo was not trained on.
+**Normalization.** The default, `official_stats`, applies Galileo's pretraining normalization to each S2 band: `(x - (mean - 2·std)) / (4·std)`, with mean and std from Galileo's pretraining statistics. This is what upstream `train.py` and `eval.py` use. `none` passes raw DN (`0..10000`) to the encoder, which Galileo was not trained on.
 
 ---
 

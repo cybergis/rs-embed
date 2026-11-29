@@ -135,7 +135,7 @@ def _normalize_s2(raw: np.ndarray, *, mode: str) -> np.ndarray:
 
 
 def _galileo_pretrain_normalize_s2(x_tchw: np.ndarray) -> np.ndarray:
-    """Normalize raw S2 SR ``[T,10,H,W]`` (0..10000) the way Galileo was pretrained."""
+    """Normalize raw S2 DN ``[T,10,H,W]`` (0..10000) the way Galileo was pretrained."""
     x = _normalize_s2(x_tchw, mode="none")  # NaN -> 0, clip to [0, 10000]
     shift = _GALILEO_S2_SHIFT.reshape(1, -1, 1, 1)
     div = _GALILEO_S2_DIV.reshape(1, -1, 1, 1)
@@ -678,8 +678,11 @@ class GalileoEmbedder(EmbedderBase):
     DEFAULT_FETCH_WORKERS = 8
     _allow_auto_backend = True
 
+    # Galileo was pretrained on S2 L1C (GEE S2_HARMONIZED); L2A runs with a
+    # ProductShiftWarning.
     input_spec = ModelInputSpec.from_product(
-        "s2_l2a",
+        "s2_l1c",
+        accepts=("s2_l2a",),
         bands=tuple(_S2_10_BANDS),
         scale_m=10,
         cloudy_pct=30,

@@ -98,7 +98,7 @@ The `rgb` modality has no `variant` knob — it serves a single fMoW-RGB path.
 
 ## `s2_10b` modality (Sentinel-2 10-band)
 
-Select this path with `modality="s2_10b"`. It is the grouped-channel Sentinel-2 SR runtime with `image_size=96` and a single published checkpoint (`variant="large"`).
+Select this path with `modality="s2_10b"`. It is the grouped-channel Sentinel-2 runtime with `image_size=96` and a single published checkpoint (`variant="large"`). The checkpoint was pretrained on fMoW-Sentinel, which is S2 L1C, so this modality fetches L1C (GEE `S2_HARMONIZED`); S2 L2A, via `fetch=FetchSpec(product="s2_l2a")` or as user data, is accepted with a `ProductShiftWarning`.
 
 ### Input Contract
 
@@ -106,10 +106,10 @@ Select this path with `modality="s2_10b"`. It is the grouped-channel Sentinel-2 
 | --------------------- | ----------------------------------------------------------------------------------- |
 | Backend               | provider only (`gee`)                                                               |
 | `TemporalSpec`        | `range` (single-composite window)                                                   |
-| Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                       |
+| Default collection    | `COPERNICUS/S2_HARMONIZED` (S2 L1C)                                                 |
 | Default bands (order) | `B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12` — **strict** order, must match exactly  |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`               |
-| `input_chw`           | `CHW`, `C=10` in the strict band order, raw SR `0..10000`                           |
+| `input_chw`           | `CHW`, `C=10` in the strict band order, raw DN `0..10000`                           |
 | Side inputs           | none                                                                                |
 
 ### Architecture Concept

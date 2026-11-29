@@ -104,7 +104,7 @@ data = UserData(patch, collection="s2")  # patch: [12, H, W] Sentinel-2 L2A, raw
 # data = UserData.from_raster("scene.tif", collection="s2")
 
 list_models_for_data(data)                    # which models can use this data, and why not
-emb = get_embedding_from_data("galileo", data)
+emb = get_embedding_from_data("olmoearth", data)
 ```
 
 Bands are matched to each model automatically (a 12-band cube serves RGB, 6-band, and 10-band models alike), and a model your data cannot satisfy is refused with the exact missing band instead of producing silently wrong embeddings. See the [User-Provided Data guide](https://cybergis.github.io/rs-embed/latest/user_data/) and [`examples/bring_your_own_data.ipynb`](https://github.com/cybergis/rs-embed/blob/main/examples/bring_your_own_data.ipynb).
@@ -140,7 +140,7 @@ This is a convenience index with basic model info only (for quick scanning / lin
 | `thor`            | S2 10-band               | 10m                 | [arXiv 2026](https://arxiv.org/abs/2601.16011)                                  | [link](https://github.com/FM4CS/THOR)                        |
 | `terrafm`         | S2 12-band / S1 VV-VH    | 10m                 | [ICLR 2026](https://arxiv.org/abs/2506.06281)                                   | [link](https://github.com/mbzuai-oryx/TerraFM)               |
 | `terramind`       | S2 12-band               | 10m                 | [ICCV 2025](https://arxiv.org/abs/2504.11171)                                   | [link](https://github.com/IBM/terramind)                     |
-| `galileo`         | S2 time series (10-band) | 10m                 | [ICML 2025](https://arxiv.org/abs/2502.09356)                                   | [link](https://github.com/nasaharvest/galileo)               |
+| `galileo`         | S2 L1C time series (10-band) | 10m                 | [ICML 2025](https://arxiv.org/abs/2502.09356)                                   | [link](https://github.com/nasaharvest/galileo)               |
 | `wildsat`         | S2 RGB                   | 10m                 | [ICCV 2025](https://arxiv.org/abs/2412.14428)                                   | [link](https://github.com/mdchuc/HRSFM)                      |
 | `anysat`          | S2 time series (10-band) | 10m                 | [CVPR 2025](https://arxiv.org/abs/2412.14123)                                   | [link](https://github.com/gastruc/AnySat)                    |
 | `fomo`            | S2 12-band               | 10m                 | [AAAI 2025](https://arxiv.org/abs/2312.10114)                                   | [link](https://github.com/RolnickLab/FoMo-Bench)             |
@@ -148,7 +148,7 @@ This is a convenience index with basic model info only (for quick scanning / lin
 | `satvision`       | TOA 14-channel           | 1000m               | [arXiv 2024](https://arxiv.org/abs/2411.17000)                                  | [link](https://github.com/nasa-nccs-hpda/pytorch-caney)      |
 | `dofa`            | Multi-band + wavelengths | 10m                 | [arXiv 2024](https://arxiv.org/abs/2403.15356)                                  | [link](https://github.com/zhu-xlab/DOFA)                     |
 | `clay`            | S2 L2A 10-band (+ latlon/time/gsd/wavelengths) | 10m   | [model release v1.5, 2024](https://clay-foundation.github.io/model/)            | [link](https://github.com/Clay-foundation/model)             |
-| `satmaepp`        | S2 RGB (`modality=rgb`, default) or S2 SR 10-band (`modality=s2_10b`) | 10m | [CVPR 2024](https://arxiv.org/abs/2403.05419)                                   | [link](https://github.com/techmn/satmae_pp)                  |
+| `satmaepp`        | S2 RGB (`modality=rgb`, default) or S2 L1C 10-band (`modality=s2_10b`) | 10m | [CVPR 2024](https://arxiv.org/abs/2403.05419)                                   | [link](https://github.com/techmn/satmae_pp)                  |
 | `remoteclip`      | S2 RGB                   | 10m                 | [TGRS 2024](https://arxiv.org/abs/2306.11029)                                   | [link](https://github.com/ChenDelong1999/RemoteCLIP)         |
 | `scalemae`        | S2 RGB (+ scale)         | 10m                 | [ICCV 2023](https://arxiv.org/abs/2212.14532)                                   | [link](https://github.com/bair-climate-initiative/scale-mae) |
 | `satmae`          | S2 RGB                   | 10m                 | [NeurIPS 2022](https://arxiv.org/abs/2207.08051)                                | [link](https://github.com/sustainlab-group/SatMAE)           |
