@@ -450,14 +450,19 @@ def reject_normalized_dn(x: np.ndarray, *, input_name: str, model: str) -> None:
         )
 
 
-def resize_rgb_u8(rgb_u8: np.ndarray, out_size: int) -> np.ndarray:
-    """Bicubic-resize a uint8 ``[H,W,3]`` image to ``out_size`` squared."""
+def resize_rgb_u8(rgb_u8: np.ndarray, out_size: int, *, bilinear: bool = False) -> np.ndarray:
+    """Resize a uint8 ``[H,W,3]`` image to ``out_size`` squared (bicubic by default).
+
+    ``bilinear=True`` matches torchvision's default ``Resize``, which, unlike
+    bicubic, never overshoots below the darkest or above the brightest pixel.
+    """
     from PIL import Image
 
     if rgb_u8.shape[0] == out_size and rgb_u8.shape[1] == out_size:
         return rgb_u8
     im = Image.fromarray(rgb_u8, mode="RGB")
-    return np.array(im.resize((out_size, out_size), resample=Image.BICUBIC), dtype=np.uint8)
+    resample = Image.BILINEAR if bilinear else Image.BICUBIC
+    return np.array(im.resize((out_size, out_size), resample=resample), dtype=np.uint8)
 
 
 def fetch_sensor_chw(provider: Any, *, spatial: Any, temporal: Any, sensor: Any) -> np.ndarray:

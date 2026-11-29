@@ -38,6 +38,22 @@ def test_tci_keeps_a_fixed_gain_where_minmax_stretches_each_tile():
     assert _red(dim, "minmax")[0] != _red(bright, "minmax")[0]
 
 
+def test_tci_resizes_without_dipping_below_the_darkest_pixel():
+    # A dark/bright step (TCI 35 | 255) downsampled 9 -> 4 px: bilinear, as
+    # WildSAT's Resize, keeps the minimum at 35, so the bright side lands at
+    # 255 - 35. Bicubic would undershoot to 28 and subtract too little.
+    x = np.full((3, 9, 9), 500.0, dtype=np.float32)
+    x[:, :, 5:] = 3558.0
+    out = ws._raw_chw_to_rgb_u8(x, image_size=4, norm_mode="tci")
+    assert (int(out.min()), int(out.max())) == (0, 220)
+
+
+def test_tci_refuses_reflectance_input():
+    # A fixed gain would render 0..1 reflectance as a black image.
+    with pytest.raises(ModelError, match="already normalized"):
+        _red([[0.05, 0.2], [0.3, 0.1]], "tci")
+
+
 def test_unknown_rendering_is_refused():
     with pytest.raises(ModelError, match="tci, minmax, unit_scale, none"):
         _red([[1.0, 1.0], [1.0, 1.0]], "gamma")

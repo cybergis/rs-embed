@@ -53,6 +53,7 @@ from .shared import (
     hf_hub_download_cache_first,
     module_vector_head,
     pool_from_tokens,
+    reject_normalized_dn,
     resize_rgb_u8,
     s2_l1c_tci_u8,
     tokens_to_grid_dhw,
@@ -597,8 +598,12 @@ def _raw_chw_to_rgb_u8(raw_chw: np.ndarray, *, image_size: int, norm_mode: str) 
 
     mode = str(norm_mode).lower().strip()
     if mode == "tci":
+        # A fixed gain turns reflectance (0..1) input into a black image.
+        reject_normalized_dn(x, input_name="WildSAT input", model="WildSAT")
         rgb_u8 = s2_l1c_tci_u8(x).transpose(1, 2, 0).astype(np.uint8)
-        rgb_u8 = resize_rgb_u8(rgb_u8, int(image_size))
+        # Bilinear, as WildSAT's torchvision Resize, so the minimum below is
+        # the one WildSAT would subtract.
+        rgb_u8 = resize_rgb_u8(rgb_u8, int(image_size), bilinear=True)
         # WildSAT's "min-max normalization" (dataset/satlas_sentinel.py and its
         # eval loaders): image - min(image), then / max(max(image), 1). On a
         # 0..1 image the divisor is 1, so only the image minimum is removed;
