@@ -224,6 +224,28 @@ def test_temporal_travels_with_the_data():
     assert emb.meta["temporal"] == t
 
 
+def test_frame_dates_travel_with_the_data():
+    t = TemporalSpec.at("2022-04-03")
+    emb = get_embedding_from_data("mock_from_data", _twelve_band_userdata(temporal=t))
+    assert _MockFromDataEmbedder.seen_temporals == [t]
+    assert emb.meta["temporal"] == t
+
+
+def test_provider_entry_points_refuse_frame_dates():
+    from rs_embed import get_embedding, get_embeddings_batch, inspect_provider_patch
+    from rs_embed.core.specs import SensorSpec
+
+    t = TemporalSpec.at("2022-04-03")
+    with pytest.raises(SpecError, match="only for user-provided data"):
+        get_embedding("mock_from_data", spatial=_POINT, temporal=t)
+    with pytest.raises(SpecError, match="only for user-provided data"):
+        get_embeddings_batch("mock_from_data", spatials=[_POINT], temporal=t)
+    with pytest.raises(SpecError, match="only for user-provided data"):
+        inspect_provider_patch(
+            spatial=_POINT, temporal=t, sensor=SensorSpec(collection=S2, bands=("B4",))
+        )
+
+
 def test_user_input_meta_records_declaration_and_selection():
     emb = get_embedding_from_data("mock_from_data", _twelve_band_userdata())
     ui = emb.meta["user_input"]
@@ -372,6 +394,28 @@ def test_batch_groups_by_temporal_and_preserves_order():
     assert [e.meta["temporal"] for e in embs] == [t22, t23, t22]
     # two distinct temporals -> two dispatches covering all three items
     assert sorted(_MockFromDataEmbedder.seen_temporals, key=str) == sorted([t22, t22, t23], key=str)
+
+
+def test_batch_splits_items_with_the_same_window_but_different_frame_dates():
+    def _on(day):
+        return TemporalSpec(mode="range", start="2022-04-01", end="2022-05-01", dates=(day,))
+
+    datas = [
+        _twelve_band_userdata(temporal=_on("2022-04-03")),
+        _twelve_band_userdata(temporal=_on("2022-04-20")),
+        _twelve_band_userdata(temporal=_on("2022-04-03")),
+    ]
+    embs = get_embeddings_batch_from_data("mock_from_data", datas)
+    assert [e.meta["temporal"].dates for e in embs] == [
+        ("2022-04-03",),
+        ("2022-04-20",),
+        ("2022-04-03",),
+    ]
+    assert sorted(t.dates for t in _MockFromDataEmbedder.seen_temporals) == [
+        ("2022-04-03",),
+        ("2022-04-03",),
+        ("2022-04-20",),
+    ]
 
 
 def test_batch_empty_refuses():

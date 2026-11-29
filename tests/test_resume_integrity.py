@@ -335,6 +335,22 @@ def test_request_fingerprint_is_stable_across_processes_for_range_temporal():
     assert runs[0] and runs[0] == runs[1]
 
 
+def test_temporal_identity_leaves_out_unset_frame_dates():
+    """Adding ``TemporalSpec.dates`` must not change existing export fingerprints."""
+    from rs_embed.tools.serialization import jsonable
+
+    assert jsonable(TemporalSpec.year(2022)) == {
+        "mode": "year",
+        "year": 2022,
+        "start": None,
+        "end": None,
+    }
+    assert jsonable(TemporalSpec.at("2022-04-03", "2022-04-13"))["dates"] == [
+        "2022-04-03",
+        "2022-04-13",
+    ]
+
+
 def test_prefetch_checkpoint_round_trips_fetch_meta():
     """A resumed combined export must get each input's fetch metadata back (#139).
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from .errors import SpecError
@@ -106,12 +106,22 @@ class TemporalSpec:
         ISO date string (``YYYY-MM-DD``) for range start.
     end : str or None
         ISO date string (``YYYY-MM-DD``) for range end.
+    dates : tuple[str, ...] or None
+        Per-frame acquisition dates (ISO, strictly increasing, inside
+        ``[start, end)``), one per frame of a time series in frame order.
+        Only valid with ``mode="range"``; build it with :meth:`at`.
     """
 
     mode: Literal["year", "range"]
     year: int | None = None
     start: str | None = None
     end: str | None = None
+    dates: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        # Keep the spec hashable (batches group items by TemporalSpec).
+        if self.dates is not None and not isinstance(self.dates, tuple):
+            object.__setattr__(self, "dates", tuple(self.dates))
 
     if TYPE_CHECKING:
         # Runtime constructor is ``_year_spec``, attached below the class: a
@@ -137,6 +147,47 @@ class TemporalSpec:
         """
         return TemporalSpec(mode="range", start=start, end=end)
 
+    @staticmethod
+    def at(*dates: str | date) -> TemporalSpec:
+        """Build a range spec from per-frame acquisition dates.
+
+        Declares *when each frame was acquired*, for imagery whose frames are
+        individual acquisitions (e.g. a stack of cloud-free scenes). Models
+        that encode time then use these dates instead of dates inferred from
+        a window. The window is ``[first date, last date + 1 day)``.
+
+        Parameters
+        ----------
+        *dates : str or datetime.date
+            One date per frame, in frame order, strictly increasing. ISO
+            strings (``YYYY-MM-DD``), ``date``/``datetime`` objects, or a
+            single list/tuple of them.
+
+        Returns
+        -------
+        TemporalSpec
+            Temporal spec with ``mode="range"`` and ``dates`` set.
+
+        Raises
+        ------
+        SpecError
+            If no date is given, a date is not ISO, or dates do not strictly
+            increase.
+
+        Examples
+        --------
+        >>> TemporalSpec.at("2022-04-03", "2022-04-13", "2022-07-22")
+        """
+        if len(dates) == 1 and isinstance(dates[0], (list, tuple)):
+            dates = tuple(dates[0])
+        if not dates:
+            raise SpecError("TemporalSpec.at requires at least one date.")
+        parsed = tuple(_parse_frame_date(d) for d in dates)
+        iso = tuple(d.isoformat() for d in parsed)
+        end = parsed[-1] + timedelta(days=1)
+        _validate_frame_dates(iso, parsed[0], end)
+        return TemporalSpec(mode="range", start=iso[0], end=end.isoformat(), dates=iso)
+
     def validate(self) -> None:
         """Validate temporal fields according to ``mode``.
 
@@ -145,6 +196,10 @@ class TemporalSpec:
         SpecError
             If required fields are missing or date/year values are invalid.
         """
+        if self.dates is not None and self.mode != "range":
+            raise SpecError(
+                "TemporalSpec.dates requires mode='range'; build it with TemporalSpec.at(...)."
+            )
         if self.mode == "year":
             if self.year is None:
                 raise SpecError("TemporalSpec.year requires year.")
@@ -164,8 +219,43 @@ class TemporalSpec:
                 raise SpecError("TemporalSpec.range expects ISO dates 'YYYY-MM-DD'.") from e
             if start_d >= end_d:
                 raise SpecError("TemporalSpec.range requires start < end.")
+            if self.dates is not None:
+                _validate_frame_dates(self.dates, start_d, end_d)
         else:
             raise SpecError(f"Unknown TemporalSpec mode: {self.mode}")
+
+
+def _parse_frame_date(value: str | date) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError as e:
+        raise SpecError(f"TemporalSpec dates must be ISO dates 'YYYY-MM-DD', got {value!r}.") from e
+
+
+def _validate_frame_dates(dates: tuple[str, ...], start: date, end: date) -> None:
+    if len(dates) == 0:
+        raise SpecError("TemporalSpec.dates must not be empty.")
+    parsed = [_parse_frame_date(d) for d in dates]
+    for prev, cur in zip(parsed, parsed[1:], strict=False):
+        if cur <= prev:
+            raise SpecError(
+                "TemporalSpec dates must strictly increase (one date per frame, in "
+                f"frame order); got {prev.isoformat()} then {cur.isoformat()}."
+            )
+    if parsed[0] < start or parsed[-1] >= end:
+        raise SpecError(
+            f"TemporalSpec.dates must lie inside [start, end) = [{start}, {end}); "
+            f"got {parsed[0].isoformat()}..{parsed[-1].isoformat()}."
+        )
 
 
 def _year_spec(y: int) -> TemporalSpec:

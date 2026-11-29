@@ -54,6 +54,9 @@ from .core.validation import (
     assert_supported as _assert_supported,
 )
 from .core.validation import (
+    reject_frame_dates as _reject_frame_dates,
+)
+from .core.validation import (
     validate_spatial_list as _validate_spatial_list,
 )
 from .core.validation import (
@@ -514,7 +517,9 @@ def _prepare_user_data_inputs(
         data.validate()
         spatial = _resolve_user_data_spatial(data)
         if spatial is not None:
-            _validate_specs(spatial=spatial, temporal=data.temporal, output=output)
+            _validate_specs(
+                spatial=spatial, temporal=data.temporal, output=output, allow_frame_dates=True
+            )
         elif data.temporal is not None:
             data.temporal.validate()
         idx, provenance, warning = _check_user_data_for_model(model_n, data, sensor_eff, spatial)
@@ -1051,6 +1056,7 @@ def inspect_provider_patch(
     ProviderError
         If the backend name is empty or the provider fails to initialize.
     """
+    _reject_frame_dates(temporal)
     backend_name = str(backend).strip().lower()
     if not backend_name:
         raise ProviderError("backend must be a non-empty provider name.")
@@ -1202,6 +1208,7 @@ def inspect_model_input(
     ProviderError
         If the backend name is empty or the provider fails to initialize.
     """
+    _reject_frame_dates(temporal)
     model_config = model_kwargs or None
     model_n = _normalize_model_name(model)
     backend_name = str(backend).strip().lower()

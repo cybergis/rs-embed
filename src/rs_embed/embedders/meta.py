@@ -51,7 +51,10 @@ def temporal_to_dict(temporal: TemporalSpec | None) -> dict[str, Any]:
         return {"mode": None}
     temporal.validate()
     if temporal.mode == "range":
-        return {"mode": "range", "start": temporal.start, "end": temporal.end}
+        out: dict[str, Any] = {"mode": "range", "start": temporal.start, "end": temporal.end}
+        if temporal.dates is not None:
+            out["dates"] = list(temporal.dates)
+        return out
     if temporal.mode == "year":
         return {
             "mode": "year",

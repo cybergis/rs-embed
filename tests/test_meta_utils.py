@@ -56,3 +56,16 @@ def test_temporal_to_range_none_warns_about_default_window():
         _w.simplefilter("error")
         t2 = temporal_to_range(TemporalSpec.year(2021))
     assert (t2.start, t2.end) == ("2021-01-01", "2022-01-01")
+
+
+def test_temporal_to_range_and_dict_keep_frame_dates():
+    t = TemporalSpec.at("2022-04-03", "2022-07-22")
+    assert temporal_to_range(t) is t
+    d = temporal_to_dict(t)
+    assert d == {
+        "mode": "range",
+        "start": "2022-04-03",
+        "end": "2022-07-23",
+        "dates": ["2022-04-03", "2022-07-22"],
+    }
+    assert "dates" not in temporal_to_dict(TemporalSpec.range("2022-01-01", "2022-02-01"))
