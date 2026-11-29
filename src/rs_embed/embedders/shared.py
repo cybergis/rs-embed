@@ -18,6 +18,7 @@ import numpy as np
 
 from ..core.embedding import Embedding
 from ..core.errors import ModelError
+from ..core.products import get_product
 from ..core.specs import OutputSpec, SensorSpec
 from ..providers import fetch as _provider_fetch
 from ..providers.gee_utils import resolve_band_aliases
@@ -393,6 +394,60 @@ def s2_dn_to_rgb_u8(chw: np.ndarray, *, model_name: str = "model") -> np.ndarray
         )
     x = np.clip(x.astype(np.float32) / 10000.0, 0.0, 1.0)
     return (x.transpose(1, 2, 0) * 255.0).astype(np.uint8)
+
+
+# ESA codes the S2 L1C true-colour image (TCI, B4/B3/B2) as 8-bit with 255 at
+# L1C DN 3558, i.e. reflectance 0.3558 (Sentinel-2 product definitions; the
+# L2A TCI saturates at 2000 instead).
+S2_L1C_TCI_SATURATION_DN = 3558.0
+_S2_TCI_BANDS = frozenset({"B2", "B3", "B4"})
+
+
+def s2_l1c_tci_u8(dn: np.ndarray) -> np.ndarray:
+    """Raw S2 L1C DN of B2/B3/B4 on ESA's 8-bit TCI scale (float32, 0..255)."""
+    x = np.asarray(dn, dtype=np.float32) * 255.0 / S2_L1C_TCI_SATURATION_DN
+    return np.clip(x, 0.0, 255.0)
+
+
+def satlas_s2_u8(raw_chw: np.ndarray, bands: list[str] | tuple[str, ...]) -> np.ndarray:
+    """Raw S2 DN ``[C,H,W]`` on SatlasPretrain's 8-bit scale (float32, 0..255).
+
+    SatlasPretrain stores B2/B3/B4 as ESA's L1C TCI image and every other
+    band as ``clip(DN / 32, 0, 255)``.
+    """
+    x = np.asarray(raw_chw, dtype=np.float32)
+    if x.ndim != 3 or int(x.shape[0]) != len(bands):
+        raise ModelError(
+            f"satlas_s2_u8 expects [C,H,W] with C={len(bands)} for bands={list(bands)}, "
+            f"got {getattr(raw_chw, 'shape', None)}"
+        )
+    l1c = get_product("s2_l1c")
+    names = resolve_band_aliases(l1c.collections["gee"], tuple(str(b) for b in bands))
+    unknown = [b for b in names if b not in l1c.canonical_bands]
+    if unknown:
+        raise ModelError(f"satlas_s2_u8 takes Sentinel-2 bands; got {unknown}.")
+    out = np.empty_like(x)
+    for i, band in enumerate(names):
+        if band in _S2_TCI_BANDS:
+            out[i] = s2_l1c_tci_u8(x[i])
+        else:
+            out[i] = np.clip(x[i] / 32.0, 0.0, 255.0)
+    return out
+
+
+def reject_normalized_dn(x: np.ndarray, *, input_name: str, model: str) -> None:
+    """Refuse input that looks already scaled to ``[0,1]`` instead of raw S2 DN.
+
+    All-zero input passes: a tile or window without imagery is filled with 0
+    and carries no scale to judge.
+    """
+    max_v = float(np.nanmax(x)) if x.size else 0.0
+    min_v = float(np.nanmin(x)) if x.size else 0.0
+    if min_v >= 0.0 and 0.0 < max_v <= 2.0:
+        raise ModelError(
+            f"{input_name} appears already normalized (min={min_v:.4f}, max={max_v:.4f}). "
+            f"{model} expects raw Sentinel-2 DN in approximately [0,10000]."
+        )
 
 
 def resize_rgb_u8(rgb_u8: np.ndarray, out_size: int) -> np.ndarray:

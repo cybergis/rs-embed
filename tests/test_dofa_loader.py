@@ -99,7 +99,7 @@ def test_resolve_dofa_variant_defaults_to_base():
 
 
 def test_normalize_dofa_input_chw_uses_official_s2_stats_by_band():
-    raw = np.full((2, 1, 1), 5000.0, dtype=np.float32)
+    raw = np.full((2, 1, 1), 1779.0, dtype=np.float32)
 
     x, meta = dofa._normalize_dofa_input_chw(
         raw,
@@ -107,23 +107,49 @@ def test_normalize_dofa_input_chw_uses_official_s2_stats_by_band():
         input_name="input_chw",
     )
 
+    # SatlasPretrain's 8-bit scale: B4 is ESA's L1C TCI (255 at DN 3558),
+    # B12 is clip(DN / 32, 0, 255); then DOFA's per-band statistics.
     expected_b4 = (
-        (5000.0 / 10000.0) * 255.0 - dofa._DOFA_S2_STATS_BY_BAND["B4"][0]
+        1779.0 * 255.0 / 3558.0 - dofa._DOFA_S2_STATS_BY_BAND["B4"][0]
     ) / dofa._DOFA_S2_STATS_BY_BAND["B4"][1]
     expected_b12 = (
-        (5000.0 / 10000.0) * 255.0 - dofa._DOFA_S2_STATS_BY_BAND["B12"][0]
+        1779.0 / 32.0 - dofa._DOFA_S2_STATS_BY_BAND["B12"][0]
     ) / dofa._DOFA_S2_STATS_BY_BAND["B12"][1]
 
     assert x.shape == (2, 1, 1)
     assert np.isclose(float(x[0, 0, 0]), expected_b4)
     assert np.isclose(float(x[1, 0, 0]), expected_b12)
     assert meta["normalization"] == "official_dofa_s2_stats"
+    assert meta["normalization_input_scale"] == "satlas_l1c_u8"
+
+
+def test_satlas_s2_u8_clips_tci_and_other_bands_to_8_bit():
+    from rs_embed.embedders.shared import satlas_s2_u8
+
+    raw = np.array([[[-5.0, 3558.0, 9000.0]], [[-5.0, 3200.0, 9000.0]]], dtype=np.float32)
+    out = satlas_s2_u8(raw, ["B2", "B11"])
+    assert out[0].ravel().tolist() == [0.0, 255.0, 255.0]
+    assert out[1].ravel().tolist() == [0.0, 100.0, 255.0]
+    with pytest.raises(dofa.ModelError, match="C=2"):
+        satlas_s2_u8(raw[:1], ["B2", "B11"])
+    # Aliases resolve to S2 band names; other names are refused.
+    assert satlas_s2_u8(raw, ["BLUE", "SWIR_1"]).tolist() == out.tolist()
+    with pytest.raises(dofa.ModelError, match="Sentinel-2 bands"):
+        satlas_s2_u8(raw, ["B2", "VV"])
+
+
+def test_all_zero_input_is_not_refused_as_normalized():
+    # A tile or window without imagery is filled with 0; it has no scale to judge.
+    x, _ = dofa._normalize_dofa_input_chw(
+        np.zeros((1, 2, 2), dtype=np.float32), bands=["B4"], input_name="input_chw"
+    )
+    assert x.shape == (1, 2, 2)
 
 
 def test_normalize_dofa_input_chw_rejects_already_normalized_inputs():
     raw = np.full((1, 2, 2), 1.0, dtype=np.float32)
 
-    with pytest.raises(dofa.ModelError, match="expects raw Sentinel-2 SR values"):
+    with pytest.raises(dofa.ModelError, match="expects raw Sentinel-2 DN"):
         dofa._normalize_dofa_input_chw(
             raw,
             bands=["B4"],

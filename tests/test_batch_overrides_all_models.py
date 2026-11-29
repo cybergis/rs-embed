@@ -316,6 +316,42 @@ def test_dofa_tensor_get_embedding_uses_input_chw(monkeypatch):
     assert out.data.shape == (2,)
 
 
+def test_dofa_batch_meta_records_the_sensor_and_the_satlas_scaling(monkeypatch):
+    import rs_embed.embedders.onthefly_dofa as dofa
+
+    class _M:
+        patch_size = 16
+        global_pool = True
+
+    seen = {}
+
+    def _fake_forward_batch(model, x_bchw, *, wavelengths_um, device):
+        seen["x"] = x_bchw
+        b = x_bchw.shape[0]
+        return np.ones((b, 4, 2), dtype=np.float32), np.ones((b, 2), dtype=np.float32), {}
+
+    monkeypatch.setattr(dofa, "_load_dofa_model", lambda *, variant, device: (_M(), {}))
+    monkeypatch.setattr(dofa, "_dofa_forward_tokens_and_pooled_batch", _fake_forward_batch)
+    emb = DOFAEmbedder()
+    monkeypatch.setattr(emb, "_get_provider", lambda _backend: object())
+    l2a = SensorSpec(collection="COPERNICUS/S2_SR_HARMONIZED", bands=tuple(dofa._DOFA_S2_BANDS))
+    raw = np.full((9, 8, 8), 1779.0, dtype=np.float32)
+    out = emb.get_embeddings_batch_from_inputs(
+        spatials=[PointBuffer(lon=0.0, lat=0.0, buffer_m=256)] * 2,
+        input_chws=[raw, raw],
+        temporal=TemporalSpec.range("2022-06-01", "2022-09-01"),
+        sensor=l2a,
+        output=OutputSpec.pooled(),
+        backend="gee",
+    )
+    for e in out:
+        assert (e.meta["source"], e.meta["product"]) == (l2a.collection, "s2_l2a")
+        assert e.meta["normalization_input_scale"] == "satlas_l1c_u8"
+    # B4 on the TCI scale (1779 DN -> 127.5), then DOFA's B4 statistics.
+    mean, std = dofa._DOFA_S2_STATS_BY_BAND["B4"]
+    assert np.isclose(float(seen["x"][0, 0, 0, 0]), (127.5 - mean) / std, atol=1e-4)
+
+
 def test_dofa_tensor_get_embedding_uses_model_config_variant(monkeypatch):
     import rs_embed.embedders.onthefly_dofa as dofa
 
