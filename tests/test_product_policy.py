@@ -70,7 +70,8 @@ def test_fetching_the_model_own_product_does_not_warn():
 
 
 @pytest.mark.parametrize(
-    ("model", "modality"), [("galileo", None), ("satmaepp", "s2_10b"), ("dofa", None)]
+    ("model", "modality"),
+    [("galileo", None), ("satmaepp", "s2_10b"), ("dofa", None), ("wildsat", None)],
 )
 def test_l1c_models_fetch_l1c_and_accept_l2a(model, modality):
     default = default_sensor_for_model(model, modality=modality)
