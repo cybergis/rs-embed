@@ -54,6 +54,20 @@ flowchart LR
 !!! warning "Important constraint"
     The resize target (`RS_EMBED_ANYSAT_IMG`, default `24`) must be divisible by `patch_size`; otherwise the call raises a `ModelError`.
 
+### Normalization
+
+AnySat standardizes every dataset, in pretraining and downstream alike, with fixed per-band mean/std computed once on that dataset's raw DN (upstream `compute_norm_vals`), not per sample. `rs-embed` feeds it global GEE S2 L2A composites, so by default it uses fixed global L2A statistics. Pick another mode with `RS_EMBED_ANYSAT_NORM`:
+
+| Mode | What it does |
+| ---- | ------------ |
+| `global_l2a_stats` (default) | `(DN − mean) / std` per band, with Clay v1.5's published global S2 L2A statistics |
+| `treesatai_stats` | `(DN − mean) / std` per band, with the TreeSatAI-TS statistics upstream publishes (German forests, 2020, cloudy scenes included) |
+| `per_tile_zscore` | z-score per band over each tile's own pixels and frames (the previous default); it removes brightness and spectral differences between tiles |
+| `unit_scale` | `clip(DN / 10000, 0, 1)` |
+| `none` | raw DN |
+
+On 997 EuroSAT locations fetched as four-frame 2019 summer L2A series through rs-embed's own GEE path, kNN / linear-probe accuracy (5-fold) was 0.809 / 0.871 for `global_l2a_stats`, 0.766 / 0.851 for `treesatai_stats`, 0.679 / 0.855 for `unit_scale`, and 0.593 / 0.780 for `per_tile_zscore`.
+
 ---
 
 ## Architecture Concept
@@ -83,7 +97,7 @@ flowchart LR
 | `RS_EMBED_ANYSAT_FRAMES`         | `8`                        | Number of temporal frames `T`                                       |
 | `RS_EMBED_ANYSAT_IMG`            | `24`                       | Per-frame resize target (square)                                    |
 | `RS_EMBED_ANYSAT_PATCH_SIZE`     | `1`                        | Patch side in pixels (`model_config["patch_size"]` wins)            |
-| `RS_EMBED_ANYSAT_NORM`           | `per_tile_zscore`          | Series normalization mode                                           |
+| `RS_EMBED_ANYSAT_NORM`           | `global_l2a_stats`         | Series normalization mode: see [Normalization](#normalization)      |
 | `RS_EMBED_ANYSAT_MODEL_SIZE`     | `base`                     | AnySat model size                                                   |
 | `RS_EMBED_ANYSAT_GRID_MODE`      | `dense`                    | Grid path native AnySat spatial output (`dense` or `patch`)         |
 | `RS_EMBED_ANYSAT_POOLED_SOURCE`  | `patch`                    | Pooled path source (`patch` compatibility pooling or native `tile`) |
@@ -143,7 +157,7 @@ emb = get_embedding(
 ```python
 # Example (shell):
 export RS_EMBED_ANYSAT_FRAMES=8
-export RS_EMBED_ANYSAT_NORM=per_tile_zscore
+export RS_EMBED_ANYSAT_NORM=global_l2a_stats
 export RS_EMBED_ANYSAT_IMG=24
 ```
 
