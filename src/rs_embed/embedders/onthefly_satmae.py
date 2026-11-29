@@ -206,8 +206,8 @@ class SatMAERGBEmbedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 8
     DEFAULT_BATCH_CUDA = 32
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=("B4", "B3", "B2"),
         scale_m=10,
         cloudy_pct=30,
@@ -229,10 +229,7 @@ class SatMAERGBEmbedder(EmbedderBase):
             "backend": ["provider"],
             "model_id_default": self.DEFAULT_MODEL_ID,
             "image_size": self.DEFAULT_IMAGE_SIZE,
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             "temporal": {"mode": "range"},
             "output": ["pooled", "grid"],
             "defaults": {

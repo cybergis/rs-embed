@@ -14,8 +14,9 @@ loudly during development instead of accruing silently:
    the duplication;
 5. on-the-fly embedders pool an ROI through ``shape.pool_for_output`` and
    crop grids through ``shape.crop_grid_for_output``, never by hand;
-6. on-the-fly embedders name a collection only in their ``ModelInputSpec``;
-   fetches, meta and ``describe()`` take it from the sensor or the spec.
+6. collection ids live in the product registry (``core/products.py``) and
+   the providers; embedders declare a product and read the collection from
+   the sensor or the spec.
 """
 
 from __future__ import annotations
@@ -143,52 +144,58 @@ def test_onthefly_embedders_pool_the_roi_via_the_shared_helper():
     )
 
 
-# ── collection ids live in input declarations ─────────────────────
+# ── collection ids live in the product registry ───────────────────
 
 _COLLECTION_ID = re.compile(r"^(COPERNICUS|LANDSAT|MODIS|NASA|USGS|GOOGLE)/")
 # satvision_toa picks among several MODIS products with fallbacks of its own;
 # those collection constants are its product list, not a fetch shortcut.
 _OWN_COLLECTION_ROUTING = {"onthefly_satvision_toa.py"}
+# The registry maps products to collections; providers speak collection ids.
+_COLLECTION_HOMES = {SRC / "core" / "products.py"}
 
 
-def _declared_collection_ids(tree: ast.AST) -> set[int]:
-    """ids of the constants passed as ``collection=`` to ``ModelInputSpec``."""
-    declared: set[int] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-        if name != "ModelInputSpec":
-            continue
-        for kw in node.keywords:
-            if kw.arg == "collection" and isinstance(kw.value, ast.Constant):
-                declared.add(id(kw.value))
-    return declared
+def _collection_literals(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        f"{path.relative_to(SRC)}:{node.lineno}: {node.value!r}"
+        for node in _code_string_nodes(tree)
+        if _COLLECTION_ID.match(node.value)
+    ]
 
 
-def test_onthefly_embedders_name_collections_only_in_input_specs():
+def test_onthefly_embedders_name_no_collections():
     """A collection id written into a fetch call, a meta dict or ``describe()``
     drifts from the one the sensor carries: the direct path then fetches other
     data than the prefetch/export path, and meta and cache keys record the
-    wrong collection. Fetches take ``**sensor_fetch_kwargs(sensor)``; meta and
-    ``describe()`` read the resolved sensor or ``input_spec``.
+    wrong collection. ``input_spec`` names a product
+    (``ModelInputSpec.from_product``); fetches take
+    ``**sensor_fetch_kwargs(sensor)``; meta and ``describe()`` read the
+    resolved sensor or ``input_spec``.
     """
-    offenders = []
-    for path in sorted((SRC / "embedders").glob("onthefly_*.py")):
-        if path.name in _OWN_COLLECTION_ROUTING:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        declared = _declared_collection_ids(tree)
-        offenders += [
-            f"{path.name}:{node.lineno}: {node.value!r}"
-            for node in _code_string_nodes(tree)
-            if _COLLECTION_ID.match(node.value) and id(node) not in declared
-        ]
+    offenders = [
+        hit
+        for path in sorted((SRC / "embedders").glob("onthefly_*.py"))
+        if path.name not in _OWN_COLLECTION_ROUTING
+        for hit in _collection_literals(path)
+    ]
     assert not offenders, (
-        "Collection ids belong in ModelInputSpec(collection=...); take them from the "
-        f"resolved sensor or input_spec elsewhere: {offenders}"
+        "Declare the input with ModelInputSpec.from_product(...) and take the collection "
+        f"from the resolved sensor or input_spec: {offenders}"
     )
+
+
+def test_generic_layers_name_collections_only_in_the_product_registry():
+    """Collection ids outside ``core/products.py`` and ``providers/`` go stale
+    when a product's collection changes; look them up with
+    ``core.products.collection_for_product`` instead.
+    """
+    offenders = [
+        hit
+        for path in _GENERIC_LAYER_FILES
+        if path not in _COLLECTION_HOMES and "providers" not in path.relative_to(SRC).parts
+        for hit in _collection_literals(path)
+    ]
+    assert not offenders, f"Look collection ids up in core.products: {offenders}"
 
 
 # ── sync-comment ratchet ────────────────────────────────────────────

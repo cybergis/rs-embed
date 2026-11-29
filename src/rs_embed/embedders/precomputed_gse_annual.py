@@ -23,6 +23,7 @@ from .base import EmbedderBase
 from .meta import build_meta
 
 _LEGACY_MAX_PIXELS_ENV = "RS_EMBED_GSE_MAX_PIXELS"
+_GSE_COLLECTION = "GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL"
 
 
 def _warn_if_legacy_max_pixels_env() -> None:
@@ -62,19 +63,31 @@ class GSEAnnualEmbedder(EmbedderBase):
     )
 
     def describe(self) -> dict[str, Any]:
+        ds = self._default_sensor()
         return {
             "type": "precomputed",
             "backend": ["provider"],
             "temporal": {"mode": "year"},
             "output": ["grid", "pooled"],
-            "source": "GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL",
+            "source": _GSE_COLLECTION,
             "defaults": {
-                "scale_m": 10,
-                "fill_value": -9999.0,
-                "composite": "mosaic",
+                "scale_m": ds.scale_m,
+                "fill_value": ds.fill_value,
+                "composite": ds.composite,
             },
             "notes": "Downloads the EPSG:3857 common grid with computePixels; returns [C,H,W] or pooled [C].",
         }
+
+    def _default_sensor(self) -> SensorSpec:
+        # The sensor a fetch=FetchSpec(...) override is applied to.
+        return SensorSpec(
+            collection=_GSE_COLLECTION,
+            bands=(),
+            scale_m=10,
+            cloudy_pct=100,
+            composite="mosaic",
+            fill_value=-9999.0,
+        )
 
     @staticmethod
     def _resolve_batch_workers(n_items: int) -> int:
@@ -111,7 +124,8 @@ class GSEAnnualEmbedder(EmbedderBase):
             )
             temporal = TemporalSpec.year(year)
 
-        scale_m = int(getattr(sensor, "scale_m", 10) if sensor is not None else 10)
+        ds = self._default_sensor()
+        scale_m = int(sensor.scale_m if sensor is not None else ds.scale_m)
 
         _warn_if_legacy_max_pixels_env()
         provider = self._get_provider(backend)
@@ -121,20 +135,20 @@ class GSEAnnualEmbedder(EmbedderBase):
             provider,
             spatial=spatial,
             temporal=temporal,
-            collection="GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL",
+            collection=_GSE_COLLECTION,
             scale_m=scale_m,
-            fill_value=-9999.0,
-            composite="mosaic",
+            fill_value=ds.fill_value,
+            composite=ds.composite,
         )
         emb_chw = np.asarray(emb_chw, dtype=np.float32)
-        emb_chw[emb_chw == -9999] = np.nan
+        emb_chw[emb_chw == ds.fill_value] = np.nan
         nodata_fraction = float(np.isnan(emb_chw[0]).mean()) if emb_chw.size else 0.0
 
         meta = build_meta(
             model=self.model_name,
             kind="precomputed",
             backend=str(backend).lower(),
-            source="GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL",
+            source=_GSE_COLLECTION,
             sensor=None,
             temporal=temporal,
             image_size=None,

@@ -36,7 +36,7 @@ from rs_embed import UserData
 
 UserData(
     data: np.ndarray,                      # [C,H,W] or [T,C,H,W], raw provider values
-    collection: str,                       # e.g. "COPERNICUS/S2_SR_HARMONIZED" or alias "s2"
+    collection: str,                       # product name ("s2_l2a", "s2") or collection id
     spatial: SpatialSpec | None = None,    # where the imagery is (PointBuffer / BBox)
     bands: tuple[str, ...] | None = None,  # one band name per channel; None = canonical order
     temporal: TemporalSpec | None = None,  # when the imagery was acquired
@@ -48,9 +48,9 @@ UserData(
 UserData.from_raster(path, *, collection, bands=None, temporal=None)  # reads pixels + crs + transform
 ```
 
-**`collection` names the sensor product — and thereby the units.** Short aliases resolve to full ids: `"s2"` / `"sentinel-2"` / `"s2-l2a"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged.
+**`collection` names the sensor product — and thereby the units.** Product names and their aliases resolve to collection ids: `"s2_l2a"` / `"s2"` / `"sentinel-2"` → `COPERNICUS/S2_SR_HARMONIZED`; `"s2_l1c"` / `"s2_toa"` → `COPERNICUS/S2_HARMONIZED`; `"s1"` / `"sentinel-1"` → `COPERNICUS/S1_GRD`. Full collection ids pass through unchanged. The registry of products and aliases is `rs_embed.core.products`. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now.
 
-**`bands` may be omitted only for the canonical case.** An S2 L2A declaration with exactly 12 channels defaults to the canonical order `B1, B2, B3, B4, B5, B6, B7, B8, B8A, B9, B11, B12`. Any other channel count, order, or collection must name its bands — band identity is never guessed from channel count.
+**`bands` may be omitted only for the canonical case.** An S2 L2A declaration with exactly 12 channels defaults to the canonical order `B1, B2, B3, B4, B5, B6, B7, B8, B8A, B9, B11, B12`, and an S2 L1C declaration with exactly 13 channels to the same order with `B10` after `B9`. Any other channel count, order, or collection must name its bands — band identity is never guessed from channel count.
 
 **`spatial` and `temporal` travel with the data**, because they describe *this imagery* (where it is, when it was acquired), not the API call. Both are optional, but supply them whenever you have them: models that condition on time read `temporal`, and models whose forward pass conditions on geometry (lat/lon or GSD encodings: `clay`, `prithvi`) **refuse** declarations without a location — coordinates are never fabricated. Everything else accepts ungeoreferenced data and merely loses location provenance in the metadata.
 

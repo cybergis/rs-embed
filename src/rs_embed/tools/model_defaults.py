@@ -4,8 +4,10 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from ..core.errors import ModelError
+from ..core.products import collection_for_product
 from ..core.registry import get_embedder_cls
 from ..core.specs import FetchSpec, SensorSpec
+from ..providers.fetch import s1_collection_id
 
 
 def _probe_model_desc(model_id: str) -> dict:
@@ -92,20 +94,13 @@ def apply_fetch_to_sensor(sensor: SensorSpec, fetch: FetchSpec | None) -> Sensor
 
 
 def _fetch_override_sensor_for_model(model_id: str) -> SensorSpec | None:
+    # A precomputed model takes fetch=... overrides only if it names the
+    # sensor they apply to.
     desc = _probe_model_desc(model_id)
-    source = str(desc.get("source", "")).strip()
-    defaults = desc.get("defaults", {}) or {}
-
-    if source == "GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL":
-        return SensorSpec(
-            collection=source,
-            bands=tuple(),
-            scale_m=int(defaults.get("scale_m", 10)),
-            cloudy_pct=int(defaults.get("cloudy_pct", 100)),
-            composite=str(defaults.get("composite", "mosaic")),
-            fill_value=float(defaults.get("fill_value", -9999.0)),
-        )
-    return None
+    if "precomputed" not in str(desc.get("type", "")).lower():
+        return None
+    default_sensor = getattr(get_embedder_cls(model_id)(), "_default_sensor", None)
+    return default_sensor() if callable(default_sensor) else None
 
 
 def modality_profiles_for_model(model_id: str) -> dict[str, SensorSpec]:
@@ -169,12 +164,7 @@ def modality_profiles_for_model(model_id: str) -> dict[str, SensorSpec]:
         s1 = inputs["s1"]
         if isinstance(s1, dict) and "bands" in s1:
             collection = str(
-                s1.get(
-                    "collection",
-                    "COPERNICUS/S1_GRD_FLOAT"
-                    if defaults.get("use_float_linear", True)
-                    else "COPERNICUS/S1_GRD",
-                )
+                s1.get("collection", s1_collection_id(defaults.get("use_float_linear", True)))
             )
             profiles["s1"] = _mk_sensor(
                 collection=collection,
@@ -296,7 +286,7 @@ def default_sensor_for_model(model_id: str, modality: str | None = None) -> Sens
             )
     if "input_bands" in desc:
         return _mk_sensor(
-            collection="COPERNICUS/S2_SR_HARMONIZED",
+            collection=collection_for_product("s2_l2a"),
             bands=desc["input_bands"],
             defaults=defaults,
         )

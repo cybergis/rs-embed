@@ -917,8 +917,8 @@ class WildSATEmbedder(EmbedderBase):
     # rectangular ROI to a square of real imagery; the ViT token grid (when
     # available) is cropped back to the ROI.
     _requires_square_input = True
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=("B4", "B3", "B2"),
         scale_m=10,
         cloudy_pct=30,
@@ -944,10 +944,7 @@ class WildSATEmbedder(EmbedderBase):
         return {
             "type": "on_the_fly",
             "backend": ["provider"],
-            "inputs": {
-                "collection": self.input_spec.collection,
-                "bands": list(self.input_spec.bands),
-            },
+            "inputs": self.input_spec.describe_inputs(),
             "temporal": {"mode": "range"},
             "output": ["pooled", "grid"],
             "model_config_keys": {

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from .errors import SpecError
+from .products import collection_for_product, product_for_collection
 
 
 @dataclass(frozen=True)
@@ -275,6 +276,10 @@ class ModelInputSpec:
     Normalization to model input range is the embedder's responsibility and
     must be applied in ``get_embedding()``.
 
+    Declare a spec with :meth:`from_product` (``ModelInputSpec.from_product(
+    "s2_l2a", bands=...)``) so the collection comes from the product registry
+    (:mod:`rs_embed.core.products`); :attr:`product` reads it back.
+
     Attributes
     ----------
     collection : str
@@ -310,6 +315,29 @@ class ModelInputSpec:
     n_frames: int | None = None
     image_size: int | None = None
     expected_channels: int | None = None
+
+    @property
+    def product(self) -> str | None:
+        """The registered product the model takes as input (e.g. ``"s2_l2a"``).
+
+        Derived from :attr:`collection`; ``None`` for a collection the product
+        registry does not know.
+        """
+        found = product_for_collection(self.collection)
+        return found.id if found is not None else None
+
+    @classmethod
+    def from_product(cls, product: str, *, bands: tuple[str, ...], **kwargs: Any) -> ModelInputSpec:
+        """Build a spec for a registered product; its collection comes from the registry."""
+        return cls(collection=collection_for_product(product), bands=tuple(bands), **kwargs)
+
+    def describe_inputs(self) -> dict[str, Any]:
+        """The product, collection and bands, for an embedder's ``describe()``."""
+        return {
+            "product": self.product,
+            "collection": self.collection,
+            "bands": list(self.bands),
+        }
 
     def to_sensor_spec(self) -> SensorSpec:
         """Derive a ``SensorSpec`` from this input contract.

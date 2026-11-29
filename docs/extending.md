@@ -195,7 +195,7 @@ flowchart LR
 
 Two fetch patterns:
 
-- **Declarative**: set `input_spec = ModelInputSpec(...)` on the embedder — the base `fetch_input()` handles provider fetch.
+- **Declarative**: set `input_spec = ModelInputSpec.from_product(...)` on the embedder — the base `fetch_input()` handles provider fetch.
 - **Custom**: override `fetch_input(...)` when you need fallback chains, multi-sensor routing, or fetch-time metadata.
 
 !!! tip
@@ -233,13 +233,15 @@ embedder never leaks provider internals.
 If your model uses a fixed collection and band set, declare `input_spec` as a class attribute.
 The base `fetch_input()` does the provider call for you — no code to write.
 
+Name the product the model takes as input (`"s2_l2a"`, `"s2_l1c"`, ...; see `rs_embed.core.products`) with `ModelInputSpec.from_product`; the collection id comes from the product registry, and `input_spec.product` reads the product back. `describe()` can report the input with `**self.input_spec.describe_inputs()` (product, collection and bands).
+
 ```python
 from rs_embed.core.specs import ModelInputSpec
 
 @register("my_model_v1")
 class MyModelV1(EmbedderBase):
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=("B2", "B3", "B4", "B8"),   # BGRNIR
         scale_m=10,
         cloudy_pct=30,
@@ -267,7 +269,7 @@ The override must return a `FetchResult(data=array, meta=dict)` or `None` (falls
 generic provider fetch).  The `data` field is what the pipeline passes as `input_chw` to
 `get_embedding()`.
 
-Take the collection and bands from the sensor, never from a literal: resolve it with `self.resolve_input_sensor(sensor)` (the given sensor, else the model default) and pass `**sensor_fetch_kwargs(ss)` to the fetch helper. Use the same resolved sensor in `get_embedding()` and the batch methods, so the direct, batch and prefetch paths fetch the same data. Contract tests check this (`tests/test_collection_source_contract.py`, and a scan in `tests/test_conventions_contract.py` that allows collection ids only in `ModelInputSpec(collection=...)`).
+Take the collection and bands from the sensor, never from a literal: resolve it with `self.resolve_input_sensor(sensor)` (the given sensor, else the model default) and pass `**sensor_fetch_kwargs(ss)` to the fetch helper. Use the same resolved sensor in `get_embedding()` and the batch methods, so the direct, batch and prefetch paths fetch the same data. Contract tests check this (`tests/test_collection_source_contract.py`, and a scan in `tests/test_conventions_contract.py` that allows no collection ids in on-the-fly embedders).
 
 If the encoder takes a fixed band list by position, set `_fixed_input_bands = True`. `resolve_input_sensor` then refuses a sensor whose bands differ from `input_bands_for(sensor)` (by default `input_spec.bands`, compared in order after alias resolution, so `BLUE` matches `B2`; otherwise names are exact, since the fetch sends them as written) instead of letting them reach the encoder. An embedder that routes by `sensor.modality` overrides `input_bands_for` to return that modality's bands (Example D). The base `fetch_input` resolves a given sensor with `check_bands=False`, because the export plan may pass it a band union shared by several models; each model checks its own sensor when it embeds, and the API checks an explicit sensor before anything is fetched. An override of `resolve_input_sensor` validates the sensor and calls `super().resolve_input_sensor(sensor, check_bands=check_bands)`.
 

@@ -692,8 +692,8 @@ class DOFAEmbedder(EmbedderBase):
     DEFAULT_BATCH_CPU = 8
     DEFAULT_BATCH_CUDA = 64
 
-    input_spec = ModelInputSpec(
-        collection="COPERNICUS/S2_SR_HARMONIZED",
+    input_spec = ModelInputSpec.from_product(
+        "s2_l2a",
         bands=tuple(_DOFA_S2_BANDS),
         scale_m=10,
         cloudy_pct=30,
@@ -718,8 +718,7 @@ class DOFAEmbedder(EmbedderBase):
             "backend": ["provider", "tensor"],
             "inputs": {
                 "provider_default": {
-                    "collection": self.input_spec.collection,
-                    "bands": list(self.input_spec.bands),
+                    **self.input_spec.describe_inputs(),
                     "wavelengths_um": "auto for S2 bands",
                 }
             },

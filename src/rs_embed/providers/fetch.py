@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..core.errors import ModelError, ProviderError
+from ..core.products import collection_for_product
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
 from .base import ProviderBase
 
@@ -162,7 +163,7 @@ def s1_collection_id(use_float_linear: bool) -> str:
     ``use_float_linear`` picks linear-power floats over the dB collection; the
     S1 fetch helpers take this flag, not ``sensor.collection``.
     """
-    return "COPERNICUS/S1_GRD_FLOAT" if bool(use_float_linear) else "COPERNICUS/S1_GRD"
+    return collection_for_product("s1_grd_float" if bool(use_float_linear) else "s1_grd")
 
 
 def _require_s1_support(provider: ProviderBase, method: str) -> None:
