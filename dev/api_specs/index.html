@@ -2965,6 +2965,7 @@ Use it when you want to change common knobs such as resolution or compositing, b
     <span class="n">cloudy_pct</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">fill_value</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">composite</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"median"</span><span class="p">,</span> <span class="s2">"mosaic"</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">product</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
 <table>
@@ -2991,8 +2992,13 @@ Use it when you want to change common knobs such as resolution or compositing, b
 <td><code>composite</code></td>
 <td>Temporal compositing override.</td>
 </tr>
+<tr>
+<td><code>product</code></td>
+<td>Product to fetch instead of the model's own (<code>"s2_l2a"</code>, <code>"s2_l1c"</code>, <code>"s1_grd"</code>, ...), keeping the model's bands.</td>
+</tr>
 </tbody>
 </table>
+<p><code>product</code> swaps only the collection: <code>FetchSpec(product="s2_l2a")</code> fetches S2 L2A for a model whose own input is another S2 product, and <code>FetchSpec(product="s1_grd")</code> fetches dB instead of linear S1 for a model's <code>s1</code> modality. A product of another sensor family is refused with a <code>ModelError</code>. A product other than the model's own gives a <code>ProductShiftWarning</code>, since the model sees other input than it takes; the CLI takes the same override as <code>export-npz --product</code>, together with <code>--scale-m</code>, <code>--cloudy-pct</code>, <code>--fill-value</code> and <code>--composite</code>, and refuses it up front when one of the models takes no product of that family.</p>
 <p>Recommended rule: use <code>fetch=FetchSpec(...)</code> for normal public API usage. Use <code>sensor=SensorSpec(...)</code> only when you need advanced control over <code>collection</code>, <code>bands</code>, <code>modality</code>, or similar source-level details.</p>
 <p>Important constraints: <code>fetch</code> and <code>sensor</code> cannot be passed together in the same request, and <code>fetch</code> is always applied on top of the model's default sensor contract. Some models use <code>scale_m</code> as more than fetch resolution: for example, <code>scalemae</code> uses it as semantic scale conditioning.</p>
 <p>Example:</p>

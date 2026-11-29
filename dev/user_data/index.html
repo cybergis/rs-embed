@@ -1762,6 +1762,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#products" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Products
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#input-size-handling" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2363,6 +2374,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#products" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Products
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#input-size-handling" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2441,7 +2463,7 @@
 
 <span class="n">UserData</span><span class="o">.</span><span class="n">from_raster</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">collection</span><span class="p">,</span> <span class="n">bands</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">temporal</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>  <span class="c1"># reads pixels + crs + transform</span>
 </code></pre></div>
-<p><strong><code>collection</code> names the sensor product — and thereby the units.</strong> Product names and their aliases resolve to collection ids: <code>"s2_l2a"</code> / <code>"s2"</code> / <code>"sentinel-2"</code> → <code>COPERNICUS/S2_SR_HARMONIZED</code>; <code>"s2_l1c"</code> / <code>"s2_toa"</code> → <code>COPERNICUS/S2_HARMONIZED</code>; <code>"s1"</code> / <code>"sentinel-1"</code> → <code>COPERNICUS/S1_GRD</code>. Full collection ids pass through unchanged. The registry of products and aliases is <code>rs_embed.core.products</code>. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now.</p>
+<p><strong><code>collection</code> names the sensor product — and thereby the units.</strong> Product names and their aliases resolve to collection ids: <code>"s2_l2a"</code> / <code>"s2"</code> / <code>"sentinel-2"</code> → <code>COPERNICUS/S2_SR_HARMONIZED</code>; <code>"s2_l1c"</code> / <code>"s2_toa"</code> → <code>COPERNICUS/S2_HARMONIZED</code>; <code>"s1"</code> / <code>"sentinel-1"</code> → <code>COPERNICUS/S1_GRD</code>. Full collection ids pass through unchanged. The registry of products and aliases is <code>rs_embed.core.products</code>. No model takes S2 L1C input yet, so every model refuses an L1C declaration for now (see <a href="#products">Products</a>).</p>
 <p><strong><code>bands</code> may be omitted only for the canonical case.</strong> An S2 L2A declaration with exactly 12 channels defaults to the canonical order <code>B1, B2, B3, B4, B5, B6, B7, B8, B8A, B9, B11, B12</code>, and an S2 L1C declaration with exactly 13 channels to the same order with <code>B10</code> after <code>B9</code>. Any other channel count, order, or collection must name its bands — band identity is never guessed from channel count.</p>
 <p><strong><code>spatial</code> and <code>temporal</code> travel with the data</strong>, because they describe <em>this imagery</em> (where it is, when it was acquired), not the API call. Both are optional, but supply them whenever you have them: models that condition on time read <code>temporal</code>, and models whose forward pass conditions on geometry (lat/lon or GSD encodings: <code>clay</code>, <code>prithvi</code>) <strong>refuse</strong> declarations without a location — coordinates are never fabricated. Everything else accepts ungeoreferenced data and merely loses location provenance in the metadata.</p>
 <p><strong><code>crs</code> + <code>transform</code> make the declaration georeferenced.</strong> Provider fetches hand every model pixels on one common grid — EPSG:3857 at the model's <code>scale_m</code> (see <a href="../spatial_roi/">Spatial ROI Handling</a>). A raster declared with its CRS and affine is put on that same grid before embedding (nearest-neighbour, so values stay exact), and its footprint stands in for <code>spatial</code> when none is given. <code>UserData.from_raster(...)</code> reads all three from a GeoTIFF with <code>rasterio</code> (an optional dependency), so the projection is detected rather than declared by hand. Without <code>crs</code>, the array is fed as-is and assumed to already be on the common grid. A UTM raster whose footprint spills into a neighbouring zone triggers a <code>UserWarning</code> (distortion grows past the zone edge). <code>meta["user_input"]["projection"]</code> records what happened (<code>crs</code>, <code>output_crs</code>, <code>grid_hw</code>, <code>transform</code>, ...).</p>
@@ -2504,7 +2526,37 @@
 <span class="n">report</span> <span class="o">=</span> <span class="n">list_models_for_data</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
 <span class="p">[</span><span class="n">r</span><span class="p">[</span><span class="s2">"model"</span><span class="p">]</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">report</span> <span class="k">if</span> <span class="n">r</span><span class="p">[</span><span class="s2">"compatible"</span><span class="p">]]</span>
 </code></pre></div>
-<p>Runs the same matching against every catalog model without loading weights. Each entry has <code>model</code>, <code>compatible</code>, <code>bands_used</code>, and <code>reason</code> (why the model is incompatible).</p>
+<p>Runs the same matching against every catalog model without loading weights. Each entry has <code>model</code>, <code>compatible</code> (every check passes), <code>match</code> (how the declared product matches the model's, <code>"exact"</code>, <code>"accepted"</code> or <code>"incompatible"</code>, see <a href="#products">Products</a>, whether or not the other checks pass), <code>warning</code> (set for an accepted substitute), <code>bands_used</code>, and <code>reason</code> (why the model is incompatible).</p>
+<hr />
+<h2 id="products">Products<a class="headerlink" href="#products" title="Permanent link">&para;</a></h2>
+<p><code>collection</code> names a product (see <code>rs_embed.core.products</code>): S2 L1C (<code>s2_l1c</code>, top-of-atmosphere reflectance), S2 L2A (<code>s2_l2a</code>, surface reflectance), S1 GRD in dB (<code>s1_grd</code>) or linear power (<code>s1_grd_float</code>). Each model takes one product per modality, and may also accept others of the same sensor family. A declaration matches a model in one of three ways:</p>
+<table>
+<thead>
+<tr>
+<th>Match</th>
+<th>When</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>exact</code></td>
+<td>The data is the model's own product</td>
+<td>Runs</td>
+</tr>
+<tr>
+<td><code>accepted</code></td>
+<td>The model also accepts the data's product</td>
+<td>Runs with a <code>ProductShiftWarning</code>: the model was built for its own product, so embeddings may differ</td>
+</tr>
+<tr>
+<td><code>incompatible</code></td>
+<td>Any other product</td>
+<td><code>ModelError</code> naming the model's product and the ones it accepts</td>
+</tr>
+</tbody>
+</table>
+<p><code>meta["user_input"]</code> records <code>product</code> (the data's), <code>model_product</code> (the model's) and <code>product_match</code>; <code>meta["source"]</code> and <code>meta["product"]</code> describe the data that was embedded.</p>
 <hr />
 <h2 id="input-size-handling">Input size handling<a class="headerlink" href="#input-size-handling" title="Permanent link">&para;</a></h2>
 <p>User data follows the package-wide <code>input_prep</code> policy, defaulting to <strong><code>"tile"</code></strong> — the same fairness semantics as the provider-fetch path (see <a href="../spatial_roi/">Spatial ROI Handling</a> and the <em>Input size</em> column in <a href="../models/">Models Overview</a>).</p>
@@ -2538,8 +2590,12 @@
 <td><code>ModelError</code> listing the missing band names</td>
 </tr>
 <tr>
-<td>Collection mismatch</td>
-<td><code>ModelError</code> (raw units differ across collections)</td>
+<td>Data of a product the model accepts as a substitute</td>
+<td>Runs with a <code>ProductShiftWarning</code></td>
+</tr>
+<tr>
+<td>Data of any other product</td>
+<td><code>ModelError</code> naming the model's product and the products it accepts</td>
 </tr>
 <tr>
 <td>Precomputed model</td>
