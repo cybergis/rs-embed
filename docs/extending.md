@@ -213,7 +213,7 @@ and the base class returns a ready, authenticated, cached instance.
 flowchart TD
     A["EmbedderBase._get_provider(backend)"] --> B["ProviderBase"]
     B --> C["fetch_collection_patch_chw\n(CHW, single frame)"]
-    B --> D["fetch_s2_multiframe_raw_tchw\n(TCHW, time series)"]
+    B --> D["fetch_multiframe_patch_raw_tchw\n(TCHW, time series)"]
     B --> E["fetch_s1_vvvh_raw_chw\n(CHW, Sentinel-1)"]
 
     style A fill:#fff3e0,stroke:#e65100
@@ -267,23 +267,22 @@ The override must return a `FetchResult(data=array, meta=dict)` or `None` (falls
 generic provider fetch).  The `data` field is what the pipeline passes as `input_chw` to
 `get_embedding()`.
 
+Take the collection and bands from the sensor, never from a literal: resolve it with
+`self.resolve_input_sensor(sensor)` (the given sensor, else the model default) and pass
+`**sensor_fetch_kwargs(ss)` to the fetch helper. Use the same resolved sensor in
+`get_embedding()` and the batch methods, so the direct, batch and prefetch paths fetch
+the same data. A contract test (`tests/test_collection_source_contract.py`) checks this.
+
 #### Example A — Single S2 frame (CHW)
 
 ```python
 from rs_embed.core.types import FetchResult
-from rs_embed.providers.fetch import fetch_collection_patch_chw
+from rs_embed.providers.fetch import fetch_collection_patch_chw, sensor_fetch_kwargs
 
 def fetch_input(self, provider, *, spatial, temporal, sensor):
+    ss = self.resolve_input_sensor(sensor)  # collection + bands come from here
     raw = fetch_collection_patch_chw(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        bands=("B2", "B3", "B4", "B8"),
-        scale_m=int(sensor.scale_m),
-        cloudy_pct=int(sensor.cloudy_pct),
-        composite=str(sensor.composite),
-        fill_value=float(sensor.fill_value),
+        provider, spatial=spatial, temporal=temporal, **sensor_fetch_kwargs(ss)
     )
     # raw: float32 CHW in raw DN [0, 10000]
     return FetchResult(data=raw, meta={})
@@ -296,20 +295,16 @@ Pass `TemporalSpec.range(start, end)` from the caller; the provider selects the
 `n_frames` least-cloudy images within the window.
 
 ```python
-from rs_embed.providers.fetch import fetch_s2_multiframe_raw_tchw
+from rs_embed.providers.fetch import fetch_multiframe_patch_raw_tchw, sensor_fetch_kwargs
 
 def fetch_input(self, provider, *, spatial, temporal, sensor):
-    raw_tchw = fetch_s2_multiframe_raw_tchw(
+    ss = self.resolve_input_sensor(sensor)
+    raw_tchw = fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,          # must be TemporalSpec.range(...)
-        bands=("B2", "B3", "B4", "B8A", "B11", "B12"),
         n_frames=8,                 # how many frames to sample
-        collection="COPERNICUS/S2_SR_HARMONIZED",
-        scale_m=int(sensor.scale_m),
-        cloudy_pct=int(sensor.cloudy_pct),
-        composite="median",
-        fill_value=0.0,
+        **sensor_fetch_kwargs(ss),
     )
     # raw_tchw: float32 [T, C, H, W] in raw DN [0, 10000]
     return FetchResult(data=raw_tchw, meta={"n_frames": raw_tchw.shape[0]})

@@ -9,12 +9,26 @@ def test_fetch_s2_rgb_u8_from_provider_allows_unresized_output(monkeypatch):
         def ensure_ready(self):
             return None
 
-    def _fake_fetch_s2_rgb_chw(provider, *, spatial, temporal, scale_m, cloudy_pct, composite):
+    seen = {}
+
+    def _fake_fetch_collection_patch_chw(
+        provider,
+        *,
+        spatial,
+        temporal,
+        collection,
+        bands,
+        scale_m,
+        cloudy_pct,
+        composite,
+        fill_value,
+    ):
+        seen.update(collection=collection, bands=bands)
         return np.full((3, 11, 13), 0.5, dtype=np.float32)
 
     monkeypatch.setattr(
-        "rs_embed.providers.fetch.fetch_s2_rgb_chw",
-        _fake_fetch_s2_rgb_chw,
+        "rs_embed.providers.fetch.fetch_collection_patch_chw",
+        _fake_fetch_collection_patch_chw,
     )
 
     sensor = SatMAEPPEmbedder.input_spec.to_sensor_spec()
@@ -31,6 +45,8 @@ def test_fetch_s2_rgb_u8_from_provider_allows_unresized_output(monkeypatch):
 
     assert rgb_u8.shape == (11, 13, 3)
     assert rgb_u8.dtype == np.uint8
+    # The fetch uses the sensor's collection and bands, not a hardcoded collection.
+    assert seen == {"collection": sensor.collection, "bands": tuple(sensor.bands)}
 
 
 def test_satmaepp_input_override_skips_pre_resize(monkeypatch):

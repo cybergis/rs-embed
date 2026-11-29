@@ -21,9 +21,6 @@ from ..core.specs import (
     TemporalSpec,
 )
 from ..core.types import EmbedderCapabilities
-from ..providers.fetch import (
-    fetch_s2_rgb_chw as _fetch_s2_rgb_chw,
-)
 from ..providers.resolution import (
     is_provider_backend,
 )
@@ -49,10 +46,14 @@ from .base import EmbedderBase
 from .config import model_config_value
 from .meta import build_meta, temporal_to_range
 from .shared import (
+    fetch_sensor_chw as _fetch_s2_rgb_chw,
+)
+from .shared import (
     grid_to_dataarray,
     hf_hub_download_cache_first,
     module_vector_head,
     pool_from_tokens,
+    resize_rgb_u8,
     tokens_to_grid_dhw,
     verify_loaded_params,
 )
@@ -63,15 +64,6 @@ def ensure_torch() -> None:
         import torch  # noqa: F401
     except Exception as e:
         raise ModelError("This embedder requires torch installed.") from e
-
-
-def resize_rgb_u8(rgb_u8, out_size):
-    from PIL import Image
-
-    if rgb_u8.shape[0] == out_size and rgb_u8.shape[1] == out_size:
-        return rgb_u8
-    im = Image.fromarray(rgb_u8, mode="RGB")
-    return np.array(im.resize((out_size, out_size), resample=Image.BICUBIC), dtype=np.uint8)
 
 
 _SUPPORTED_ARCHES = {"vitb16", "resnet50", "swint"}
@@ -1013,7 +1005,7 @@ class WildSATEmbedder(EmbedderBase):
         if not is_provider_backend(backend_l, allow_auto=True):
             raise ModelError("wildsat expects a provider backend (or 'auto').")
 
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
         # when the API prefetched a square. The token grid is cropped back to it.
@@ -1041,12 +1033,7 @@ class WildSATEmbedder(EmbedderBase):
         if input_chw is None:
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
             s2_rgb_chw = _fetch_s2_rgb_chw(
-                self._get_provider(backend_l),
-                spatial=spatial,
-                temporal=t,
-                scale_m=int(ss.scale_m),
-                cloudy_pct=int(ss.cloudy_pct),
-                composite=str(ss.composite),
+                self._get_provider(backend_l), spatial=spatial, temporal=t, sensor=ss
             )
             raw = np.clip(s2_rgb_chw, 0.0, 10000.0).astype(np.float32)
         else:
@@ -1092,7 +1079,7 @@ class WildSATEmbedder(EmbedderBase):
             source=ss.collection,
             sensor={
                 "collection": ss.collection,
-                "bands": ("B4", "B3", "B2"),
+                "bands": tuple(ss.bands),
                 "scale_m": int(ss.scale_m),
                 "cloudy_pct": int(ss.cloudy_pct),
                 "composite": str(ss.composite),
@@ -1139,26 +1126,15 @@ class WildSATEmbedder(EmbedderBase):
             raise ModelError("wildsat expects a provider backend (or 'auto').")
 
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend_l)
-
-        scale_m = int(ss.scale_m)
-        cloudy_pct = int(ss.cloudy_pct)
-        composite = str(ss.composite)
 
         # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
         # each item's token grid is cropped back to its ROI.
         raws, geo_rois = square_fetch_batch(
             spatials,
             lambda sq: np.clip(
-                _fetch_s2_rgb_chw(
-                    provider,
-                    spatial=sq,
-                    temporal=t,
-                    scale_m=scale_m,
-                    cloudy_pct=cloudy_pct,
-                    composite=composite,
-                ),
+                _fetch_s2_rgb_chw(provider, spatial=sq, temporal=t, sensor=ss),
                 0.0,
                 10000.0,
             ).astype(np.float32),
@@ -1204,7 +1180,7 @@ class WildSATEmbedder(EmbedderBase):
             raise ModelError("wildsat expects a provider backend (or 'auto').")
 
         t = temporal_to_range(temporal)
-        ss = sensor or self._default_sensor()
+        ss = self.resolve_input_sensor(sensor)
 
         variant = _resolve_wildsat_variant(model_config=model_config)
         ckpt_path = _resolve_wildsat_ckpt_path_for_variant(variant)
@@ -1279,7 +1255,7 @@ class WildSATEmbedder(EmbedderBase):
                 source=ss.collection,
                 sensor={
                     "collection": ss.collection,
-                    "bands": ("B4", "B3", "B2"),
+                    "bands": tuple(ss.bands),
                     "scale_m": int(ss.scale_m),
                     "cloudy_pct": int(ss.cloudy_pct),
                     "composite": str(ss.composite),

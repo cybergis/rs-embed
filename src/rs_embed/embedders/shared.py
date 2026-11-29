@@ -19,6 +19,7 @@ import numpy as np
 from ..core.embedding import Embedding
 from ..core.errors import ModelError
 from ..core.specs import OutputSpec
+from ..providers import fetch as _provider_fetch
 from ..tools.shape import crop_grid_for_output, pool_for_output, roi_is_full
 from ..tools.spatial import FULL_WINDOW
 
@@ -360,6 +361,58 @@ def normalize_s2(
             f"Unknown {model_name} normalization mode '{mode}'. Use one of: {modes_hint}."
         )
     return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+def s2_dn_to_rgb_u8(chw: np.ndarray, *, model_name: str = "model") -> np.ndarray:
+    """Render a raw Sentinel-2 RGB patch ``[3,H,W]`` (DN) as uint8 ``[H,W,3]``.
+
+    Linear: DN 0..10000 maps to 0..255 and values outside are clipped.
+    """
+    x = np.asarray(chw)
+    if x.ndim != 3 or int(x.shape[0]) != 3:
+        raise ModelError(
+            f"{model_name} expects a 3-band RGB CHW patch, got {getattr(chw, 'shape', None)}"
+        )
+    x = np.clip(x.astype(np.float32) / 10000.0, 0.0, 1.0)
+    return (x.transpose(1, 2, 0) * 255.0).astype(np.uint8)
+
+
+def resize_rgb_u8(rgb_u8: np.ndarray, out_size: int) -> np.ndarray:
+    """Bicubic-resize a uint8 ``[H,W,3]`` image to ``out_size`` squared."""
+    from PIL import Image
+
+    if rgb_u8.shape[0] == out_size and rgb_u8.shape[1] == out_size:
+        return rgb_u8
+    im = Image.fromarray(rgb_u8, mode="RGB")
+    return np.array(im.resize((out_size, out_size), resample=Image.BICUBIC), dtype=np.uint8)
+
+
+def fetch_sensor_chw(provider: Any, *, spatial: Any, temporal: Any, sensor: Any) -> np.ndarray:
+    """Fetch the resolved sensor's collection and bands as raw CHW float32."""
+    return _provider_fetch.fetch_collection_patch_chw(
+        provider,
+        spatial=spatial,
+        temporal=temporal,
+        **_provider_fetch.sensor_fetch_kwargs(sensor),
+    )
+
+
+def fetch_s2_rgb_u8_from_provider(
+    provider: Any,
+    *,
+    spatial: Any,
+    temporal: Any,
+    sensor: Any,
+    out_size: int | None,
+) -> np.ndarray:
+    """Fetch the sensor's RGB bands and render them as uint8 ``[H,W,3]``.
+
+    The image is resized to ``out_size`` squared unless it is ``None``.
+    """
+    rgb_u8 = s2_dn_to_rgb_u8(
+        fetch_sensor_chw(provider, spatial=spatial, temporal=temporal, sensor=sensor)
+    )
+    return rgb_u8 if out_size is None else resize_rgb_u8(rgb_u8, int(out_size))
 
 
 def import_xarray():

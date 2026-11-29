@@ -20,14 +20,6 @@ from ..core.specs import (
     TemporalSpec,
 )
 from ..core.types import EmbedderCapabilities
-from ..providers import ProviderBase
-
-# -----------------------------
-# Provider: Fetch S2 RGB
-# -----------------------------
-from ..providers.fetch import (
-    fetch_s2_rgb_chw as _fetch_s2_rgb_chw_shared,
-)
 from ..providers.resolution import (
     is_provider_backend,
 )
@@ -49,8 +41,12 @@ from .base import EmbedderBase
 from .config import model_config_value
 from .meta import build_meta, temporal_to_range
 from .shared import (
+    fetch_sensor_chw as _fetch_s2_rgb_chw,
+)
+from .shared import (
     grid_to_dataarray,
     resolve_hf_cache_dir,
+    s2_dn_to_rgb_u8,
     snapshot_download_cache_first,
     verify_loaded_params,
 )
@@ -58,47 +54,16 @@ from .shared import (
 _DEFAULT_REMOTECLIP_ID = "MVRL/remote-clip-vit-base-patch32"
 
 
-def _resolve_remoteclip_model_id(
-    model_config: dict[str, Any] | None,
-    sensor: SensorSpec | None,
-) -> str:
+def _resolve_remoteclip_model_id(model_config: dict[str, Any] | None) -> str:
     """Resolve the RemoteCLIP checkpoint id (HF repo id or local path).
 
-    Precedence: ``model_config['model_id']`` > legacy
-    ``sensor.collection='hf:<id>'`` > ``RS_EMBED_REMOTECLIP_ID`` env var >
-    default checkpoint.
+    Precedence: ``model_config['model_id']`` > ``RS_EMBED_REMOTECLIP_ID`` env
+    var > default checkpoint.
     """
     v = model_config_value(model_config, "model_id")
     if v is not None and str(v).strip():
         return str(v).strip()
-    collection = getattr(sensor, "collection", None) if sensor else None
-    if isinstance(collection, str) and collection.startswith("hf:"):
-        return collection.replace("hf:", "", 1).strip()
     return os.environ.get("RS_EMBED_REMOTECLIP_ID", "").strip() or _DEFAULT_REMOTECLIP_ID
-
-
-def _s2_rgb_u8_from_chw(s2_chw):
-    x = np.clip(np.asarray(s2_chw, dtype=np.float32) / 10000.0, 0.0, 1.0)
-    return (x.transpose(1, 2, 0) * 255.0).astype(np.uint8)
-
-
-def _fetch_s2_rgb_chw(
-    provider: ProviderBase,
-    spatial: SpatialSpec,
-    temporal: TemporalSpec,
-    *,
-    scale_m: int = 10,
-    cloudy_pct: int = 30,
-    composite: str = "median",
-) -> np.ndarray:
-    return _fetch_s2_rgb_chw_shared(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        scale_m=int(scale_m),
-        cloudy_pct=int(cloudy_pct),
-        composite=str(composite),
-    )
 
 
 # -----------------------------
@@ -666,6 +631,18 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
         model_config_batch_inputs=True,
     )
 
+    def resolve_input_sensor(self, sensor: SensorSpec | None) -> SensorSpec:
+        # ``sensor.collection`` names the imagery to fetch; the removed
+        # ``hf:<id>`` overload would reach the provider as a collection name.
+        if sensor is not None and str(sensor.collection).startswith("hf:"):
+            ckpt = str(sensor.collection)[3:].strip()
+            raise ModelError(
+                "remoteclip no longer reads a checkpoint from sensor.collection='hf:<id>'; "
+                f"pass model_config={{'model_id': '{ckpt}'}} (or set RS_EMBED_REMOTECLIP_ID) "
+                "and leave the sensor's collection as the imagery source."
+            )
+        return super().resolve_input_sensor(sensor)
+
     def describe(self) -> dict[str, Any]:
         return {
             "type": "on_the_fly",
@@ -689,8 +666,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                     "default": _DEFAULT_REMOTECLIP_ID,
                     "description": (
                         "RemoteCLIP checkpoint (HF repo id or local path). Precedence: "
-                        "model_config > legacy sensor.collection='hf:<id>' > "
-                        "RS_EMBED_REMOTECLIP_ID > default."
+                        "model_config > RS_EMBED_REMOTECLIP_ID > default."
                     ),
                 },
             },
@@ -746,12 +722,10 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
             raise ModelError("remoteclip_s2rgb expects a provider backend (or 'auto').")
         t = temporal_to_range(temporal)
 
-        # overrides via SensorSpec
-        scale_m = sensor.scale_m if sensor else 10
-        cloudy_pct = sensor.cloudy_pct if sensor else 30
-        composite = sensor.composite if sensor else "median"
+        ss = self.resolve_input_sensor(sensor)
+        scale_m, cloudy_pct, composite = ss.scale_m, ss.cloudy_pct, ss.composite
 
-        ckpt = _resolve_remoteclip_model_id(model_config, sensor)
+        ckpt = _resolve_remoteclip_model_id(model_config)
 
         image_size = 224
 
@@ -764,14 +738,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
             # A prefetched input must not require live provider auth.
             provider = self._get_provider(backend)
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
-            s2_rgb_chw = _fetch_s2_rgb_chw(
-                provider,
-                spatial,
-                t,
-                scale_m=scale_m,
-                cloudy_pct=cloudy_pct,
-                composite=composite,
-            )
+            s2_rgb_chw = _fetch_s2_rgb_chw(provider, spatial=spatial, temporal=t, sensor=ss)
         else:
             # input_chw is expected to be raw S2 SR values in the order (B4,B3,B2)
             if input_chw.ndim != 3 or input_chw.shape[0] != 3:
@@ -779,7 +746,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                     f"input_chw must be CHW with 3 bands for remoteclip_s2rgb, got {getattr(input_chw, 'shape', None)}"
                 )
             # Keep raw S2 SR values here, exactly like the self-fetch path:
-            # ``_s2_rgb_u8_from_chw`` is the single normalization step (/10000).
+            # ``s2_dn_to_rgb_u8`` is the single normalization step (/10000).
             # Pre-dividing here would double-normalize and yield a black image.
             s2_rgb_chw = np.asarray(input_chw, dtype=np.float32)
 
@@ -830,7 +797,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                     {"name": "quicklook_rgb", "error": repr(_e)}
                 )
 
-        rgb_u8 = _s2_rgb_u8_from_chw(s2_rgb_chw)
+        rgb_u8 = s2_dn_to_rgb_u8(s2_rgb_chw)
 
         # HF cache dir
         cache_dir = resolve_hf_cache_dir()
@@ -840,8 +807,8 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
         shape_prep = _remoteclip_shape_prep(rgb_u8, model)
 
         sensor_meta = {
-            "collection": "COPERNICUS/S2_SR_HARMONIZED",
-            "bands": ("B4", "B3", "B2"),
+            "collection": ss.collection,
+            "bands": tuple(ss.bands),
             "scale_m": scale_m,
             "cloudy_pct": cloudy_pct,
             "composite": composite,
@@ -869,7 +836,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                 model=self.model_name,
                 kind="on_the_fly",
                 backend=str(backend).lower(),
-                source="COPERNICUS/S2_SR_HARMONIZED",
+                source=ss.collection,
                 sensor=sensor_meta,
                 temporal=t,
                 image_size=image_size,
@@ -941,25 +908,14 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
 
         t = temporal_to_range(temporal)
         provider = self._get_provider(backend)
-        scale_m = sensor.scale_m if sensor else 10
-        cloudy_pct = sensor.cloudy_pct if sensor else 30
-        composite = sensor.composite if sensor else "median"
+        ss = self.resolve_input_sensor(sensor)
 
         # Square-fetch each ROI; the per-item ROI window rides in geo_rois and is
         # forwarded as _roi_windows_geo so each output is cropped back to it.
         raw_inputs, geo_rois = square_fetch_batch(
             spatials,
             lambda sq: np.clip(
-                _fetch_s2_rgb_chw(
-                    provider,
-                    sq,
-                    t,
-                    scale_m=scale_m,
-                    cloudy_pct=cloudy_pct,
-                    composite=composite,
-                ),
-                0.0,
-                10000.0,
+                _fetch_s2_rgb_chw(provider, spatial=sq, temporal=t, sensor=ss), 0.0, 10000.0
             ).astype(np.float32),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )
@@ -1004,12 +960,11 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
             _roi_windows_geo = [(m or {}).get("roi_window_geo") for m in fetch_metas]
 
         t = temporal_to_range(temporal)
-        scale_m = sensor.scale_m if sensor else 10
-        cloudy_pct = sensor.cloudy_pct if sensor else 30
-        composite = sensor.composite if sensor else "median"
+        ss = self.resolve_input_sensor(sensor)
+        scale_m, cloudy_pct, composite = ss.scale_m, ss.cloudy_pct, ss.composite
         image_size = 224
 
-        ckpt = _resolve_remoteclip_model_id(model_config, sensor)
+        ckpt = _resolve_remoteclip_model_id(model_config)
 
         cache_dir = resolve_hf_cache_dir()
         model, wmeta, dev = self._get_model(ckpt=ckpt, cache_dir=cache_dir, device=device)
@@ -1021,13 +976,13 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                 raise ModelError(
                     f"input_chw must be CHW with 3 bands for remoteclip_s2rgb, got {getattr(input_chw, 'shape', None)} at index={i}"
                 )
-            # Raw S2 SR values; ``_s2_rgb_u8_from_chw`` normalizes once (/10000).
+            # Raw S2 SR values; ``s2_dn_to_rgb_u8`` normalizes once (/10000).
             s2_rgb_chw = np.asarray(input_chw, dtype=np.float32)
-            rgb_u8_all.append(_s2_rgb_u8_from_chw(s2_rgb_chw))
+            rgb_u8_all.append(s2_dn_to_rgb_u8(s2_rgb_chw))
 
         sensor_meta = {
-            "collection": "COPERNICUS/S2_SR_HARMONIZED",
-            "bands": ("B4", "B3", "B2"),
+            "collection": ss.collection,
+            "bands": tuple(ss.bands),
             "scale_m": scale_m,
             "cloudy_pct": cloudy_pct,
             "composite": composite,
@@ -1065,7 +1020,7 @@ class RemoteCLIPS2RGBEmbedder(EmbedderBase):
                 model=self.model_name,
                 kind="on_the_fly",
                 backend=str(backend).lower(),
-                source="COPERNICUS/S2_SR_HARMONIZED",
+                source=ss.collection,
                 sensor=sensor_meta,
                 temporal=t,
                 image_size=image_size,

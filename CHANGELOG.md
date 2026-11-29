@@ -8,12 +8,25 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 
 ## [Unreleased]
 
+### Added
+
+- **`providers.fetch.sensor_fetch_kwargs(sensor)`** turns a resolved `SensorSpec` into fetch keyword arguments, and **`EmbedderBase.resolve_input_sensor(sensor)`** returns the sensor every fetch path of an embedder uses (the given one, else the model default). Custom `fetch_input` overrides should use both instead of collection literals.
+
 ### Changed
 
 - **`terrafm` uses TerraFM's published input preprocessing.** S2 surface reflectance is scaled with TerraFM's `s2_l2a` pretraining statistics instead of `/10000` and goes through the L2A patch-embedding stem (`is_l2a=True`) instead of the L1C stem; S1 is converted to dB and scaled with TerraFM's `s1` statistics instead of `log1p` + per-image percentile scaling. The vendored `terrafm.py` is updated from upstream. `terrafm` embeddings change: re-export earlier `terrafm` results.
 - **`galileo` normalizes S2 the way Galileo was pretrained, by default.** `RS_EMBED_GALILEO_NORM` now defaults to `official_stats` instead of `none`, which passed raw SR (`0..10000`) to the encoder. `official_stats` also had the wrong formula: it now computes `(x - (mean - 2·std)) / (4·std)` per S2 band, as upstream `train.py` does, instead of `(x - mean) / std`. `galileo` embeddings change: re-export earlier `galileo` results.
 - **`prithvi` standardizes S2 the way Prithvi-EO-2.0 was pretrained.** Each band is now standardized with the pretraining mean/std from the model's `config.json` (`(DN - mean) / std`, no clipping) instead of `/10000` clipped to `[0, 1]`, and nodata pixels and padding are set to `0.0001` as upstream `inference.py` does. `prithvi` embeddings change: re-export earlier `prithvi` results.
 - **`agrifm` feeds bands in AgriFM's own order.** AgriFM takes the 10 m bands first (`B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12`), and its normalization statistics follow that order; rs-embed fed `B2..B12` in wavelength order, so channels 3–6 got the wrong bands and the wrong mean/std. `UserData` declarations are reordered automatically; raw `input_chw` arrays must now use the new order. `agrifm` embeddings change: re-export earlier `agrifm` results.
+
+### Removed
+
+- **`remoteclip` no longer reads a checkpoint from `sensor.collection="hf:<id>"`.** The collection reached the provider as an imagery collection on the default tiled path, so the request failed there. Pass `model_config={"model_id": "<id>"}` or set `RS_EMBED_REMOTECLIP_ID`; an `hf:` collection now raises a `ModelError` naming the replacement.
+- **`providers.fetch.fetch_s2_rgb_chw`** is removed: it always fetched `COPERNICUS/S2_SR_HARMONIZED` B4/B3/B2 whatever the sensor said. Use `fetch_collection_patch_chw(..., **sensor_fetch_kwargs(sensor))`.
+
+### Fixed
+
+- **`remoteclip`, `satmae`, `satmaepp` (RGB), `scalemae` and `wildsat` fetch the collection and bands of the resolved sensor on every path.** Their direct and batch paths used to fetch `COPERNICUS/S2_SR_HARMONIZED` B4/B3/B2 regardless of a passed `SensorSpec`, while the tiled and export paths honored it, and `remoteclip` recorded the hardcoded collection in its meta even for other inputs. Default calls fetch the same pixels as before.
 
 ## [0.4.0] — 2026-11-01
 
