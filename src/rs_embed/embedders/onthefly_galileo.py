@@ -54,7 +54,12 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
-from ..tools.temporal import TemporalRegime, check_frame_timeline, resolve_frame_timeline
+from ..tools.temporal import (
+    TemporalRegime,
+    check_frame_timeline,
+    frame_sampling_meta,
+    resolve_frame_timeline,
+)
 from .base import EmbedderBase
 from .config import model_config_value
 from .meta import build_meta, temporal_to_range
@@ -885,11 +890,13 @@ class GalileoEmbedder(EmbedderBase):
                 model_name="galileo",
             )
 
-        # A single frame repeated into a series keeps its one date on every copy.
+        # Date the frames the input holds; a single frame repeated into a series
+        # keeps its one date on every copy.
         timeline = resolve_frame_timeline(t, n_frames=source_frames, regime=self._temporal_regime)
+        timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="Galileo")
+        sampling_meta = frame_sampling_meta(timeline, sampling_meta)
         if source_frames != int(raw_tchw.shape[0]):
             timeline = timeline.repeated(int(raw_tchw.shape[0]))
-        timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="Galileo")
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
@@ -963,9 +970,12 @@ class GalileoEmbedder(EmbedderBase):
                 "include_ndvi": False,
                 "device": dev,
                 **diversity_meta,
+                # Window-sampled frames report the plan's own mode (in sampling_meta).
+                "temporal_mode": "multi" if source_frames > 1 else "single",
                 **sampling_meta,
                 **timeline.meta(),
                 **timeline_meta,
+                **({"month_override": int(month_override)} if month_override is not None else {}),
                 **lmeta,
                 **pmeta,
                 **fmeta,

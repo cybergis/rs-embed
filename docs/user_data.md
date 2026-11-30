@@ -60,7 +60,7 @@ UserData.from_raster(path, *, collection, bands=None, temporal=None)  # reads pi
     A `[T,C,H,W]` array is only meaningful for time-series models (`galileo`, `prithvi`, `olmoearth`, `anysat`, `agrifm`); single-frame models reject it.
 
 !!! tip "Declare when each frame was acquired"
-    Pass `temporal=TemporalSpec.at("2022-04-03", "2022-04-13", ...)` with one date per frame, in frame order (a `[C,H,W]` image takes one date). Models that encode acquisition time (`galileo`, `prithvi`, `olmoearth`, `anysat`, `clay`) then encode those dates; `meta["frame_dates"]` records what they used and `meta["frame_dates_source"]` is `"acquisition"`. With only a window, a multi-frame array's dates are inferred by splitting the window evenly (`"window"`), and a `UserWarning` says so — a stack of individual scenes is rarely evenly spaced.
+    Pass `temporal=TemporalSpec.at("2022-04-03", "2022-04-13", ...)` with one date per frame, in frame order (a `[C,H,W]` image takes one date). Models that encode acquisition time (`galileo`, `prithvi`, `olmoearth`, `anysat`, `clay`) then encode those dates; `meta["frame_dates"]` records what they used and `meta["frame_dates_source"]` is `"acquisition"`. With only a window, a multi-frame array's dates are derived from the window (`"window"`; see [Frame dates](temporal_sampling.md#frame-dates)), and a `UserWarning` says so — a stack of individual scenes is rarely evenly spaced.
 
 ---
 

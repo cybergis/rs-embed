@@ -26,6 +26,7 @@ Flow summary
 
 from __future__ import annotations
 
+import os
 import warnings
 from dataclasses import asdict, replace
 from typing import Any
@@ -148,6 +149,9 @@ from .tools.user_data import (
 from .tools.user_data import (
     warn_on_suspicious_value_range as _warn_on_suspicious_value_range,
 )
+
+# Warnings about the caller's input skip this package's frames.
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # -----------------------------------------------------------------------------
 # Internal helpers
@@ -510,13 +514,18 @@ def _warn_on_inferred_frame_dates(model_n: str, data: UserData, *, encodes_time:
         return
     if data.temporal is not None and data.temporal.dates is not None:
         return
+    declared = (
+        "declares only a time window"
+        if data.temporal is not None
+        else "declares no temporal, so the package default window is used"
+    )
     warnings.warn(
         f"Model '{model_n}' encodes each frame's acquisition date, but this "
-        f"{int(shape[0])}-frame UserData declares only a time window, so frame dates are "
-        "inferred by splitting the window evenly. Declare the real dates with "
+        f"{int(shape[0])}-frame UserData {declared}; frame dates are derived from the "
+        "window instead (see meta['frame_dates']). Declare the real dates with "
         "UserData(temporal=TemporalSpec.at(...)).",
         UserWarning,
-        stacklevel=2,
+        skip_file_prefixes=(_PACKAGE_DIR,),  # point at the caller's line
     )
 
 

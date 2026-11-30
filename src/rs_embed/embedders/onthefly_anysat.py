@@ -776,11 +776,12 @@ class AnySatEmbedder(EmbedderBase):
             n_distinct=count_distinct_frames(raw_tchw),
         )
 
-        # A single frame repeated into a series keeps its one date on every copy.
+        # Date the frames the input holds; a single frame repeated into a series
+        # keeps its one date on every copy.
         timeline = resolve_frame_timeline(t, n_frames=source_frames, regime=self._temporal_regime)
+        timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="AnySat")
         if source_frames != int(raw_tchw.shape[0]):
             timeline = timeline.repeated(int(raw_tchw.shape[0]))
-        timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="AnySat")
         doy0_values = _doy0_from_dates(timeline.dates)
 
         model, lmeta, dev = _load_anysat(

@@ -303,3 +303,35 @@ def check_frame_timeline(
                 stacklevel=2,
             )
     return meta
+
+
+def frame_sampling_meta(timeline: FrameTimeline, window_plan: dict[str, Any]) -> dict[str, Any]:
+    """Meta on how the frames were chosen.
+
+    *window_plan* is the model's sampling meta for frames taken from the
+    window. Declared acquisitions (``TemporalSpec.at``) were not sampled from
+    the window, so they replace that plan with ``temporal_sampling='acquisition'``.
+    """
+    if timeline.source == "acquisition":
+        return {"temporal_sampling": "acquisition"}
+    return dict(window_plan)
+
+
+def dropped_frames_meta(
+    model: str, dropped_dates: Sequence[str], *, n_frames: int, reason: str
+) -> dict[str, Any]:
+    """Warn that frames were left out of the encoded series; return their dates as meta.
+
+    *n_frames* is the series length before dropping, *reason* why the frames
+    were dropped. Returns ``{"dropped_frame_dates": [...]}``, or ``{}`` when
+    nothing was dropped.
+    """
+    if not dropped_dates:
+        return {}
+    warnings.warn(
+        f"{model} dropped {len(dropped_dates)} of {int(n_frames)} frame(s) ({reason}): "
+        f"{', '.join(dropped_dates)}. Those dates are not encoded.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return {"dropped_frame_dates": list(dropped_dates)}

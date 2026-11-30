@@ -1244,11 +1244,11 @@ def test_prepare_frames_drops_nan_frames_and_aligns_timestamps():
     x[1] = np.nan  # empty-bin sentinel
     timeline = FrameTimeline(tuple(b[0] for b in bins), "window")  # bin starts
     out, kept, dropped, shape_meta = oe._prepare_frames(
-        x, timeline=timeline, bins=bins, modality="s2", image_size=64, patch_size=4
+        x, timeline=timeline, modality="s2", image_size=64, patch_size=4
     )
     assert out.shape == (2, 12, 64, 64)
     assert kept.dates == ("2022-06-15", "2022-08-14")  # June and August bin starts
-    assert dropped == [("2022-07-15", "2022-08-14")]  # the empty middle bin
+    assert dropped == [1]  # the empty middle bin
     assert shape_meta["shape_prep"]["applied"] == "none"  # 32×32 already square
 
 
@@ -1278,13 +1278,10 @@ def test_multi_meta_extra_records_bins_and_dropped():
 
 
 def test_prepare_frames_all_nan_raises():
-    bins = (("2022-06-15", "2022-07-15"),)
     x = np.full((1, 2, 8, 8), np.nan, dtype=np.float32)
     timeline = FrameTimeline(("2022-06-15",), "window")
     with pytest.raises(ModelError, match="All frames"):
-        oe._prepare_frames(
-            x, timeline=timeline, bins=bins, modality="s1", image_size=32, patch_size=4
-        )
+        oe._prepare_frames(x, timeline=timeline, modality="s1", image_size=32, patch_size=4)
 
 
 def test_series_not_matching_the_30_day_bins_is_dated_by_splitting_the_window():
@@ -1346,7 +1343,12 @@ def test_declared_acquisition_dates_are_the_olmoearth_timestamps():
     )
     assert item.timestamps == [(2, 5, 2022), (25, 7, 2022)]
     assert item.timeline.source == "acquisition"
-    assert item.dropped == [("2022-06-12", "2022-06-12")]
+    assert item.sampling_meta == {"temporal_sampling": "acquisition"}
+    # an empty user frame is reported by its date, not as a cloud-filtered 30-day bin
+    assert (item.dropped, item.n_bins) == ([], 0)
+    assert item.dropped_dates == ["2022-06-12"]
+    with pytest.warns(UserWarning, match=r"dropped 1 of 3 frame\(s\) \(no valid pixels\)"):
+        assert item.report_dropped_frames() == {"dropped_frame_dates": ["2022-06-12"]}
 
 
 def test_build_sample_multi_frame_shapes():

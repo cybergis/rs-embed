@@ -97,7 +97,7 @@ Each time-encoding model stamps every frame with a date (the "Per-frame time enc
 - `"window"`: derived from the window. Each frame is dated at the midpoint of its sub-window (`olmoearth`: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.
 - `"acquisition"`: the dates declared for your own imagery with `TemporalSpec.at(...)` (see [Bring Your Own Data](user_data.md)). Provider fetches do not accept them yet.
 
-Declared dates are compared with the model's pretraining regime: more frames than it saw (`meta["frame_count_out_of_range"]`) or, for `prithvi`, frames further apart than 184 days (`meta["temporal_spacing_out_of_range"]`) emit a `UserWarning` but are not refused.
+Declared dates are compared with the model's pretraining regime: more frames than it saw (`meta["frame_count_out_of_range"]`) or, for `prithvi`, frames further apart than 184 days (`meta["temporal_spacing_out_of_range"]`) emit a `UserWarning` but are not refused. Their meta reports `temporal_sampling: "acquisition"` instead of the window's sampling plan, and a declared frame a model leaves out (`prithvi`: identical to an earlier frame; `olmoearth`: no valid pixels) is listed in `meta["dropped_frame_dates"]` with a `UserWarning`.
 
 ---
 

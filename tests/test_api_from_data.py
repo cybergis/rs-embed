@@ -278,6 +278,19 @@ def test_series_without_frame_dates_warns_a_time_encoding_model():
         get_embedding_from_data("mock_from_data", _series_userdata(3, window))
 
 
+def test_frame_date_warning_names_the_default_window_and_the_callers_line():
+    with pytest.warns(UserWarning, match="declares no temporal, so the package default") as rec:
+        get_embedding_from_data("mock_from_data_time", _series_userdata(3, None))
+    with pytest.warns(UserWarning, match="declares only a time window") as rec_batch:
+        get_embeddings_batch_from_data(
+            "mock_from_data_time",
+            [_series_userdata(3, TemporalSpec.range("2022-04-01", "2022-10-01"))],
+        )
+    for r in (*rec, *rec_batch):
+        if "frame dates are derived" in str(r.message):
+            assert r.filename == __file__
+
+
 def test_user_input_meta_records_declaration_and_selection():
     emb = get_embedding_from_data("mock_from_data", _twelve_band_userdata())
     ui = emb.meta["user_input"]

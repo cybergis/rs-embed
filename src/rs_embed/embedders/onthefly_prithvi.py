@@ -56,6 +56,8 @@ from ..tools.temporal import (
     FrameTimeline,
     TemporalRegime,
     check_frame_timeline,
+    dropped_frames_meta,
+    frame_sampling_meta,
     resolve_frame_timeline,
 )
 from .base import EmbedderBase
@@ -354,13 +356,13 @@ def _resolve_max_frame_stride_days() -> int:
     return max(1, n)
 
 
-def _resolved_regime(model_config: dict[str, Any] | None) -> TemporalRegime:
-    """Prithvi's regime with the configured frame cap and spacing limit."""
-    return replace(
-        _PRITHVI_REGIME,
-        max_frames=_resolve_max_frames(model_config),
-        max_gap_days=_resolve_max_frame_stride_days(),
-    )
+def _resolved_regime() -> TemporalRegime:
+    """Prithvi's regime with the configured spacing limit.
+
+    The frame cap stays at the 4 pretraining timesteps: ``max_frames`` in
+    model_config only caps how many frames are fetched.
+    """
+    return replace(_PRITHVI_REGIME, max_gap_days=_resolve_max_frame_stride_days())
 
 
 def _normalize_prithvi_variant(variant: Any) -> str:
@@ -514,12 +516,14 @@ def _series_with_timeline(
 
 def _drop_duplicate_frames(
     x_tchw: np.ndarray, timeline: FrameTimeline
-) -> tuple[np.ndarray, FrameTimeline]:
+) -> tuple[np.ndarray, FrameTimeline, dict[str, Any]]:
     """Collapse bit-identical frames, keeping first occurrence and its date.
 
     The provider back-fills empty sub-windows with the whole-window composite,
     yielding identical frames; dropping them avoids feeding Prithvi duplicate
-    timesteps and lets diversity-free windows degrade to T=1.
+    timesteps and lets diversity-free windows degrade to T=1. A declared
+    acquisition (``TemporalSpec.at``) is a scene of its own, so collapsing one
+    warns and records its date in the returned meta (``dropped_frame_dates``).
     """
     if x_tchw.ndim != 4:
         raise ModelError(f"Expected [T,C,H,W], got {getattr(x_tchw, 'shape', None)}")
@@ -533,7 +537,13 @@ def _drop_duplicate_frames(
             continue
         kept.append(frame)
         kept_idx.append(i)
-    return np.stack(kept, axis=0).astype(np.float32), timeline.take(kept_idx)
+    dropped_meta: dict[str, Any] = {}
+    if timeline.source == "acquisition":
+        dropped = [d for i, d in enumerate(timeline.dates) if i not in kept_idx]
+        dropped_meta = dropped_frames_meta(
+            "Prithvi", dropped, n_frames=len(timeline.dates), reason="identical to an earlier frame"
+        )
+    return np.stack(kept, axis=0).astype(np.float32), timeline.take(kept_idx), dropped_meta
 
 
 def _prepare_prithvi_tchw(
@@ -1421,7 +1431,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         )
 
         x_tchw = _prithvi_standardize(raw_tchw)
-        x_tchw, timeline = _drop_duplicate_frames(x_tchw, timeline)
+        x_tchw, timeline, dropped_meta = _drop_duplicate_frames(x_tchw, timeline)
         x_tchw, prep_meta = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)
         n_frames = int(x_tchw.shape[0])
 
@@ -1438,9 +1448,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         tokens = _prithvi_forward_tokens_multiframe(
             model, x_tchw, lon=lon, lat=lat, date_strs=list(timeline.dates), device=dev
         )
-        spacing_meta = check_frame_timeline(
-            timeline, _resolved_regime(model_config), model="Prithvi"
-        )
+        spacing_meta = check_frame_timeline(timeline, _resolved_regime(), model="Prithvi")
 
         meta = base_meta(
             model_name=self.model_name,
@@ -1454,9 +1462,10 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 "temporal_range": (t.start, t.end),
                 "temporal_mode": "multi",
                 "num_frames": n_frames,
-                "requested_frames": int(requested),
+                **frame_sampling_meta(timeline, {"requested_frames": int(requested)}),
                 **diversity_meta,
                 **timeline.meta(),
+                **dropped_meta,
                 "frame_stride_days_min": int(stride_days),
                 "frame_stride_days_max": int(max_stride_days),
                 "coords_lonlat": (float(lon), float(lat)),
@@ -1749,12 +1758,14 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         prepared: list[np.ndarray] = []
         shape_preps: list[dict[str, Any] | None] = []
         item_timelines: list[FrameTimeline] = []
+        item_dropped_meta: list[dict[str, Any]] = []
         lon_lat: list[tuple[float, float]] = []
         for i, raw in enumerate(input_chws):
             raw_tchw, timeline = _series_with_timeline(raw, t, where=f" at index={i}")
             x_tchw = _prithvi_standardize(raw_tchw)
-            x_tchw, timeline = _drop_duplicate_frames(x_tchw, timeline)
+            x_tchw, timeline, dropped_meta = _drop_duplicate_frames(x_tchw, timeline)
             x_tchw, item_prep = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)
+            item_dropped_meta.append(dropped_meta)
             prepared.append(x_tchw)
             shape_preps.append(item_prep.get("shape_prep"))
             item_timelines.append(timeline)
@@ -1800,7 +1811,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     x_item = prepared[i]
                     spacing_meta = check_frame_timeline(
                         item_timelines[i],
-                        _resolved_regime(model_config),
+                        _resolved_regime(),
                         model="Prithvi",
                         label=f"spatial index {i}",
                     )
@@ -1816,7 +1827,9 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                             "temporal_range": (t.start, t.end),
                             "temporal_mode": "multi",
                             "num_frames": n_frames,
+                            **frame_sampling_meta(item_timelines[i], {}),
                             **item_timelines[i].meta(),
+                            **item_dropped_meta[i],
                             "frame_stride_days_min": int(stride_days),
                             "frame_stride_days_max": int(max_stride_days),
                             "coords_lonlat": (float(lon), float(lat)),

@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pytest
 
@@ -41,18 +43,23 @@ def test_drop_duplicate_frames_collapses_identical():
     b = np.full((6, 8, 8), 0.2, dtype=np.float32)
     stack = np.stack([a, a, b], axis=0)
     dates = FrameTimeline(("2022-01-01", "2022-02-01", "2022-03-01"), "acquisition")
-    out, kept = pr._drop_duplicate_frames(stack, dates)
+    with pytest.warns(UserWarning, match=r"Prithvi dropped 1 of 3 frame\(s\).*2022-02-01"):
+        out, kept, meta = pr._drop_duplicate_frames(stack, dates)
     assert out.shape[0] == 2
-    # first occurrence's date is kept
+    # first occurrence's date is kept; the declared acquisition it replaced is reported
     assert kept == FrameTimeline(("2022-01-01", "2022-03-01"), "acquisition")
+    assert meta == {"dropped_frame_dates": ["2022-02-01"]}
 
 
 def test_drop_duplicate_frames_all_identical_downgrades_to_one():
     a = np.full((6, 8, 8), 0.3, dtype=np.float32)
     stack = np.stack([a, a, a, a], axis=0)
     dates = FrameTimeline(("2022-01-01", "2022-02-01", "2022-03-01", "2022-04-01"), "window")
-    out, kept = pr._drop_duplicate_frames(stack, dates)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # provider back-fill collapses silently
+        out, kept, meta = pr._drop_duplicate_frames(stack, dates)
     assert out.shape[0] == 1 and kept.dates == ("2022-01-01",)
+    assert meta == {}
 
 
 # ---------------------------------------------------------------------------
@@ -282,13 +289,24 @@ def test_default_stride_is_28_days():
 
 def _spacing_meta(dates):
     return check_frame_timeline(
-        FrameTimeline(tuple(dates), "window"), pr._resolved_regime(None), model="Prithvi"
+        FrameTimeline(tuple(dates), "window"), pr._resolved_regime(), model="Prithvi"
     )
 
 
 def test_prithvi_regime_matches_pretraining():
     regime = pr.PrithviEOV2S2_6B_Embedder._temporal_regime
     assert (regime.anchor, regime.max_frames, regime.max_gap_days) == ("mid", 4, 184)
+
+
+def test_configured_fetch_cap_does_not_move_the_pretraining_frame_cap(monkeypatch):
+    monkeypatch.setenv("RS_EMBED_PRITHVI_MAX_FRAMES", "8")
+    monkeypatch.setenv("RS_EMBED_PRITHVI_MAX_STRIDE_DAYS", "90")
+    regime = pr._resolved_regime()
+    assert (regime.max_frames, regime.max_gap_days) == (4, 90)
+    six = FrameTimeline(tuple(f"2022-0{m}-01" for m in range(1, 7)), "acquisition")
+    with pytest.warns(UserWarning, match="saw at most 4 frames"):
+        meta = check_frame_timeline(six, regime, model="Prithvi")
+    assert meta["frame_count_out_of_range"] is True
 
 
 def test_temporal_spacing_meta_in_range_no_warning(recwarn):

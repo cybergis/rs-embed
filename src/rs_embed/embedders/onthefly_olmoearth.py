@@ -52,7 +52,9 @@ from ..tools.temporal import (
     FrameTimeline,
     TemporalRegime,
     check_frame_timeline,
+    dropped_frames_meta,
     fixed_or_equal_bins,
+    frame_sampling_meta,
     resolve_frame_timeline,
 )
 from .base import EmbedderBase
@@ -331,7 +333,9 @@ def _multi_meta_extra(
     """Per-item multi-frame meta: sampling info, bin count, and any dropped bins."""
     if mode != "multi":
         return {}
-    extra: dict[str, Any] = {**sampling_meta, "n_bins": n_bins}
+    extra: dict[str, Any] = {**sampling_meta}
+    if n_bins:
+        extra["n_bins"] = n_bins
     if dropped:
         extra["dropped_bins"] = [list(b) for b in dropped]
     return extra
@@ -488,12 +492,11 @@ def _prepare_frames(
     x_tchw: np.ndarray,
     *,
     timeline: FrameTimeline,
-    bins: tuple[tuple[str, str], ...],
     modality: str,
     image_size: int,
     patch_size: int,
     shape_adjust: str = _DEFAULT_SHAPE_ADJUST,
-) -> tuple[np.ndarray, FrameTimeline, list[tuple[str, str]], dict[str, Any]]:
+) -> tuple[np.ndarray, FrameTimeline, list[int], dict[str, Any]]:
     """Prepare a [T,C,H,W] stack: drop empty frames, normalize, square, resize.
 
     Empty bins arrive as all-NaN sentinel frames (see the binned fetch
@@ -503,11 +506,9 @@ def _prepare_frames(
     aligned with the surviving frames.
 
     Returns ``(stack, timeline, dropped, shape_prep)`` where ``dropped`` lists
-    the ``(start, end)`` time bins of the frames that had no imagery (from
-    *bins* when the frames are the window's bins, else each frame's date;
-    callers surface it via ``meta['dropped_bins']`` and a ``UserWarning``), and
-    ``shape_prep`` is the square-prep metadata (shared by all frames, which
-    have identical H/W).
+    the indices of the frames that had no imagery (see :func:`_prepare_input`
+    for how they are reported), and ``shape_prep`` is the square-prep metadata
+    (shared by all frames, which have identical H/W).
     """
     n_bands = _modality_n_bands(modality)
     if x_tchw.ndim != 4 or x_tchw.shape[1] != n_bands:
@@ -518,20 +519,15 @@ def _prepare_frames(
     n = int(x_tchw.shape[0])
     if len(timeline.dates) != n:
         raise ModelError(f"{len(timeline.dates)} frame dates for T={n} frames.")
-    windows = (
-        list(bins)
-        if timeline.source == "window" and len(bins) == n
-        else [(d, d) for d in timeline.dates]
-    )
 
     frames: list[np.ndarray] = []
     kept: list[int] = []
-    dropped: list[tuple[str, str]] = []
+    dropped: list[int] = []
     shape_meta: dict[str, Any] = {}
     for i in range(n):
         frame = x_tchw[i]
         if np.isnan(frame).all():
-            dropped.append(tuple(windows[i]))
+            dropped.append(i)
             continue  # empty bin sentinel
         prepped, shape_meta = _prepare_chw(
             np.nan_to_num(frame, nan=0.0).astype(np.float32),
@@ -554,9 +550,10 @@ class _PreparedInput:
     frames: np.ndarray  # (T, C, H, W)
     timeline: FrameTimeline
     mode: str  # "single" (CHW) or "multi" (TCHW), decided by the array shape
-    n_bins: int  # frames received before empty ones were dropped (multi only)
-    dropped: list[tuple[str, str]]
-    sampling_meta: dict[str, Any]  # window binning meta when the frames are its bins
+    n_bins: int  # the window's 30-day bins when the frames are those bins, else 0
+    dropped: list[tuple[str, str]]  # empty bins (frames that are the window's bins)
+    dropped_dates: list[str]  # dates of empty frames that are not bins (e.g. user scenes)
+    sampling_meta: dict[str, Any]  # how the frames were chosen (frame_sampling_meta)
     shape_meta: dict[str, Any]
 
     @property
@@ -567,6 +564,15 @@ class _PreparedInput:
     def date_str(self) -> str | None:
         """Date of a single-frame input; ``None`` for a series (see ``frame_dates``)."""
         return self.timeline.dates[0] if self.mode == "single" else None
+
+    def report_dropped_frames(self) -> dict[str, Any]:
+        """Warn about empty frames that are not bins; return ``dropped_frame_dates`` meta."""
+        return dropped_frames_meta(
+            "OlmoEarth",
+            self.dropped_dates,
+            n_frames=len(self.timeline.dates) + len(self.dropped_dates),
+            reason="no valid pixels",
+        )
 
 
 def _prepare_input(
@@ -589,17 +595,31 @@ def _prepare_input(
         n_in = int(x_raw.shape[0])
         timeline = resolve_frame_timeline(t, n_frames=n_in, regime=_OLMOEARTH_REGIME, bins=bins)
         frames_are_bins = timeline.source == "window" and len(bins) == n_in
-        sampling_meta = _temporal_sampling_meta(bins, stretched) if frames_are_bins else {}
-        frames, timeline, dropped, shape_meta = _prepare_frames(
+        sampling_meta = frame_sampling_meta(
+            timeline, _temporal_sampling_meta(bins, stretched) if frames_are_bins else {}
+        )
+        frames, kept_timeline, dropped_idx, shape_meta = _prepare_frames(
             x_raw.astype(np.float32),
             timeline=timeline,
-            bins=bins,
             modality=modality,
             image_size=image_size,
             patch_size=patch_size,
             shape_adjust=shape_adjust,
         )
-        return _PreparedInput(frames, timeline, "multi", n_in, dropped, sampling_meta, shape_meta)
+        # An empty bin means no scene passed the cloud filter; an empty frame of
+        # any other series is just a frame without valid pixels.
+        dropped = [tuple(bins[i]) for i in dropped_idx] if frames_are_bins else []
+        dropped_dates = [] if frames_are_bins else [timeline.dates[i] for i in dropped_idx]
+        return _PreparedInput(
+            frames,
+            kept_timeline,
+            "multi",
+            len(bins) if frames_are_bins else 0,
+            dropped,
+            dropped_dates,
+            sampling_meta,
+            shape_meta,
+        )
     timeline = resolve_frame_timeline(t, n_frames=1, regime=_OLMOEARTH_REGIME)
     x_prep, shape_meta = _prepare_chw(
         x_raw.astype(np.float32),
@@ -608,7 +628,7 @@ def _prepare_input(
         modality=modality,
         shape_adjust=shape_adjust,
     )
-    return _PreparedInput(x_prep[np.newaxis], timeline, "single", 0, [], {}, shape_meta)
+    return _PreparedInput(x_prep[np.newaxis], timeline, "single", 0, [], [], {}, shape_meta)
 
 
 # ---------------------------------------------------------------------------
@@ -1164,7 +1184,10 @@ class OlmoEarthEmbedder(EmbedderBase):
         )
         x_t = item.frames
         timestamps = item.timestamps
-        timeline_meta = check_frame_timeline(item.timeline, _OLMOEARTH_REGIME, model="OlmoEarth")
+        timeline_meta = {
+            **check_frame_timeline(item.timeline, _OLMOEARTH_REGIME, model="OlmoEarth"),
+            **item.report_dropped_frames(),
+        }
 
         # Fetch-square ROI (if the fetch enlarged a rectangle) overrides the
         # residual pad window as the effective crop target.
@@ -1359,7 +1382,11 @@ class OlmoEarthEmbedder(EmbedderBase):
         item_timestamps = [it.timestamps for it in items]
         item_shape_meta = [it.shape_meta for it in items]
         item_timeline_meta = [
-            check_frame_timeline(it.timeline, _OLMOEARTH_REGIME, model="OlmoEarth") for it in items
+            {
+                **check_frame_timeline(it.timeline, _OLMOEARTH_REGIME, model="OlmoEarth"),
+                **it.report_dropped_frames(),
+            }
+            for it in items
         ]
         binned = next((it.sampling_meta for it in items if it.sampling_meta), None)
         if binned is not None:

@@ -239,3 +239,80 @@ def test_batch_explicit_n_frames_override(monkeypatch):
         backend="gee",
     )
     assert fetched["n_frames"] == 3
+
+
+# ---------------------------------------------------------------------------
+# Meta for declared acquisition dates (TemporalSpec.at)
+# ---------------------------------------------------------------------------
+
+_POINT = PointBuffer(lon=-88.2, lat=40.1, buffer_m=320)
+
+
+def _embed(monkeypatch, data, temporal, *, model_config=None):
+    """Run get_embedding on *data* with the model stubbed; return (meta, months fed)."""
+    seen: dict = {}
+
+    def _prep(raw_tchw, *, months_seq, **_kw):
+        seen["months"] = [int(m) for m in months_seq]
+        return {}, {}
+
+    monkeypatch.setattr(gal, "_load_galileo", lambda **_kw: (None, {}, None, "cpu"))
+    monkeypatch.setattr(gal, "_prepare_galileo_encoder_inputs", _prep)
+    monkeypatch.setattr(
+        gal,
+        "_galileo_forward",
+        lambda *_a, **_kw: (np.zeros(4, np.float32), np.zeros((4, 2, 2), np.float32), {}),
+    )
+    emb = gal.GalileoEmbedder().get_embedding(
+        spatial=_POINT,
+        temporal=temporal,
+        sensor=None,
+        output=OutputSpec.pooled(),
+        backend="auto",
+        input_chw=data,
+        model_config=model_config,
+    )
+    return emb.meta, seen["months"]
+
+
+def _series(n: int) -> np.ndarray:
+    return np.random.default_rng(0).uniform(500, 3000, (n, 10, 8, 8)).astype(np.float32)
+
+
+def test_declared_dates_replace_the_window_sampling_plan_in_meta(monkeypatch):
+    # three scenes within 17 days: the window plan alone would say "single"
+    t = TemporalSpec.at("2022-04-03", "2022-04-13", "2022-04-20")
+    meta, months = _embed(monkeypatch, _series(3), t)
+    assert months == [3, 3, 3]
+    assert meta["n_frames"] == 3
+    assert (meta["temporal_mode"], meta["temporal_sampling"]) == ("multi", "acquisition")
+    assert "temporal_spacing_stretched" not in meta
+    assert meta["frame_dates_source"] == "acquisition"
+
+
+def test_window_series_keeps_the_sampling_plan_in_meta(monkeypatch):
+    meta, _ = _embed(monkeypatch, _series(3), TemporalSpec.range("2022-04-01", "2022-07-01"))
+    assert (meta["temporal_mode"], meta["temporal_sampling"]) == ("multi", "fixed_stride")
+
+
+def test_month_override_is_recorded_next_to_the_declared_dates(monkeypatch):
+    monkeypatch.setenv("RS_EMBED_GALILEO_MONTH", "7")
+    meta, months = _embed(monkeypatch, _series(2), TemporalSpec.at("2022-01-05", "2022-03-10"))
+    assert months == [6, 6]
+    assert meta["month_override"] == 7
+    assert meta["frame_dates"] == ["2022-01-05", "2022-03-10"]
+
+
+def test_one_declared_date_repeated_into_a_long_series_is_one_acquisition(monkeypatch):
+    image = _series(1)[0]  # CHW, repeated to the configured frame count
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        meta, months = _embed(
+            monkeypatch,
+            image,
+            TemporalSpec.at("2022-04-03"),
+            model_config={"temporal_mode": "multi", "n_frames": 16},
+        )
+    assert meta["n_frames"] == 16 and months == [3] * 16
+    assert "frame_count_out_of_range" not in meta
+    assert meta["temporal_mode"] == "single"  # a single acquisition, copied

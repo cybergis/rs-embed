@@ -734,7 +734,7 @@ class ClayEmbedder(EmbedderBase):
         lon, lat = _spatial_center_lon_lat(spatial)
         latlons_b4 = _normalize_clay_latlon(lat, lon)[None, :]
         time_vec, timeline = _clay_time_vec(t)
-        time_mid = timeline.dates[0]
+        time_date = timeline.dates[0]
         times_b4 = time_vec[None, :]
         # Nominal platform gsd, as in the upstream ClayMAE forward
         # (metadata[platform].gsd) and embedding tutorials.
@@ -781,7 +781,7 @@ class ClayEmbedder(EmbedderBase):
                 "input_size_hw": (int(x_bchw.shape[2]), int(x_bchw.shape[3])),
                 "metadata_conditioning": {
                     "latlon_center": (float(lat), float(lon)),
-                    "time_midpoint": time_mid,
+                    "date": time_date,
                     "gsd_m": gsd_m,
                 },
                 **timeline.meta(),
@@ -933,7 +933,7 @@ class ClayEmbedder(EmbedderBase):
 
         # Per-item metadata encodings (shared time window, per-item latlon)
         time_vec, timeline = _clay_time_vec(t)
-        time_mid = timeline.dates[0]
+        time_date = timeline.dates[0]
         lon_lat = [_spatial_center_lon_lat(s) for s in spatials]
         latlons_all = np.stack(
             [_normalize_clay_latlon(lat, lon) for lon, lat in lon_lat],
@@ -985,7 +985,7 @@ class ClayEmbedder(EmbedderBase):
                         ),
                         "metadata_conditioning": {
                             "latlon_center": (float(lat), float(lon)),
-                            "time_midpoint": time_mid,
+                            "date": time_date,
                             "gsd_m": gsd_m,
                         },
                         **timeline.meta(),

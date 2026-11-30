@@ -253,6 +253,9 @@ def test_clay_tensor_get_embedding_uses_input_chw(monkeypatch):
     np.testing.assert_allclose(seen["latlon"], _normalize_clay_latlon(40.1, -88.2), rtol=1e-6)
     assert out.data.shape == (2,)
     assert out.meta["pooling"] == "model_cls"
+    # the conditioning date is named by what it is, whatever its source
+    assert out.meta["metadata_conditioning"]["date"] == "2023-07-17"
+    assert out.meta["frame_dates"] == ["2023-07-17"]
 
 
 def test_clay_prefetched_input_needs_no_provider(monkeypatch):
