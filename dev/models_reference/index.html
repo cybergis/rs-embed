@@ -2458,7 +2458,7 @@
 <h3 id="multi-frame-semantics">Multi-frame Semantics<a class="headerlink" href="#multi-frame-semantics" title="Permanent link">&para;</a></h3>
 <p>This section only matters for adapters that construct multi-frame inputs from one requested time window.</p>
 <p>Shared behavior for current multi-frame adapters (<code>agrifm</code>, <code>anysat</code>, <code>galileo</code>):</p>
-<p>All three split <code>TemporalSpec.range(start, end)</code> into <code>T</code> equal end-exclusive sub-windows and composite each sub-window into one frame. If a sub-window has no valid observation, the provider path reuses a fallback composite so frame count stays stable. The runtime always enforces exactly <code>T</code> frames; for user-provided inputs that means <code>CHW</code> is repeated to <code>T</code> and <code>TCHW</code> is padded or truncated to <code>T</code>. Frame compositing follows <code>SensorSpec.composite</code>, with <code>median</code> as the default and <code>mosaic</code> as the main alternative.</p>
+<p>All three split <code>TemporalSpec.range(start, end)</code> into <code>T</code> equal end-exclusive sub-windows and composite each sub-window into one frame. If a sub-window has no valid observation, the provider path reuses a fallback composite so frame count stays stable; declared acquisition dates (<code>TemporalSpec.at</code>) are never back-filled. User-provided inputs keep their own frame count: a <code>TCHW</code> series is used as given and a <code>CHW</code> image is one frame (<code>T=1</code>), as the upstream models take single images. Frame compositing follows <code>SensorSpec.composite</code>, with <code>median</code> as the default and <code>mosaic</code> as the main alternative.</p>
 <p>Per-model temporal packaging:</p>
 <table>
 <thead>
@@ -2486,7 +2486,7 @@
 <td><code>galileo</code></td>
 <td>window-adaptive (<code>temporal_mode="auto"</code>); <code>RS_EMBED_GALILEO_FRAMES</code> pins a manual count</td>
 <td><code>months</code> (per-frame month, <code>1..12</code>)</td>
-<td>Frame count is derived from the window (~30-day frames, ≤12) to match Galileo's monthly cadence; longer windows are equal-divided with a warning. Months from frame-bin midpoints; <code>RS_EMBED_GALILEO_MONTH</code> can force a constant month. See <a href="../models/galileo/#temporal-sampling">galileo</a>.</td>
+<td>Frame count is derived from the window (one frame per ~30-day bin, ≤12) to match Galileo's monthly cadence, and the frames split the window equally; longer windows are equal-divided with a warning. Months from frame-bin midpoints; <code>RS_EMBED_GALILEO_MONTH</code> can force a constant month. See <a href="../models/galileo/#temporal-sampling">galileo</a>.</td>
 </tr>
 </tbody>
 </table>

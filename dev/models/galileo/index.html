@@ -2561,7 +2561,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw DN <code>0..10000</code></td>
+<td><code>CHW</code> (<code>C=10</code>, one frame, <code>T=1</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, its own <code>T</code>); raw DN <code>0..10000</code></td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2592,11 +2592,11 @@
 </tr>
 <tr>
 <td><code>multi</code></td>
-<td><code>~30-day</code> frames anchored at the range start, at most <strong>12</strong>.</td>
+<td>One frame per ~30-day bin of the range (at most <strong>12</strong>); the frames split the range into that many <strong>equal</strong> sub-windows (<code>meta["temporal_sampling"]="equal_divided"</code>, actual spacing in <code>meta["effective_stride_days"]</code>).</td>
 </tr>
 </tbody>
 </table>
-<p>For windows longer than the 12-month capacity (beyond ~390 days), the range is <strong>equal-divided into 12 frames</strong> so the whole period is covered (instead of dropping the trailing time). Because those frames are then spaced wider than the monthly training cadence, the case is surfaced: <code>meta["temporal_sampling"]="equal_divided"</code>, <code>meta["temporal_spacing_stretched"]=True</code>, <code>meta["effective_stride_days"]</code>, and a <code>UserWarning</code>. Embeddings from such windows are extrapolated — narrow the window to stay in-distribution.</p>
+<p>For windows longer than the 12-month capacity (beyond ~390 days), the range is <strong>equal-divided into 12 frames</strong> so the whole period is covered (instead of dropping the trailing time). Because those frames are then spaced wider than the monthly training cadence, the case is surfaced: <code>meta["temporal_spacing_stretched"]=True</code>, <code>meta["effective_stride_days"]</code>, and a <code>UserWarning</code>. Embeddings from such windows are extrapolated — narrow the window to stay in-distribution.</p>
 <div class="admonition warning">
 <p class="admonition-title">Cost</p>
 <p>Any range longer than ~1 month resolves to <code>multi</code>, fetching <strong>one composite per frame</strong> (up to 12) — up to ~12× the GEE fetches of a single composite. Sub-month windows are <em>cheaper</em> than before (1 frame instead of a fixed 8). Pass <code>temporal_mode="single"</code> (or <code>RS_EMBED_GALILEO_TEMPORAL_MODE=single</code>) to force the cheap path, or <code>n_frames=</code>/<code>RS_EMBED_GALILEO_FRAMES</code> to pin a manual count.</p>

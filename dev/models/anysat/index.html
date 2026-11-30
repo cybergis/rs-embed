@@ -2610,7 +2610,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw SR <code>0..10000</code></td>
+<td><code>CHW</code> (<code>C=10</code>, one frame with one date, <code>T=1</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, its own <code>T</code>); raw SR <code>0..10000</code></td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2852,7 +2852,7 @@
 <ul>
 <li><code>patch_size</code> is in pixels; the resize target must be divisible by it — otherwise the call raises immediately.</li>
 <li>The default grid output uses <code>dense</code> (sub-patch resolution), which differs from most other models' patch-level grids.</li>
-<li>Single-frame <code>CHW</code> input is silently repeated to <code>T</code> frames — this is valid but produces a different temporal signal than actual multi-frame data.</li>
+<li>Single-frame <code>CHW</code> input is embedded as one frame (<code>T=1</code>), as upstream AnySat embeds single-date S2; it carries no temporal signal.</li>
 </ul>
 
 

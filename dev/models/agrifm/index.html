@@ -2554,10 +2554,10 @@
 </table>
 <div class="admonition success">
 <p class="admonition-title">AgriFM In 30 Seconds</p>
-<p>AgriFM is a Video-Swin-style temporal backbone trained on Sentinel-2 time series for agricultural/crop targets, and in <code>rs-embed</code> it fits best when you want a fixed-length multi-frame S2 stack turned into a pooled vector or a model feature-map grid.</p>
+<p>AgriFM is a Video-Swin-style temporal backbone trained on Sentinel-2 time series for agricultural/crop targets, and in <code>rs-embed</code> it fits best when you want a multi-frame S2 stack turned into a pooled vector or a model feature-map grid.</p>
 <p>In <code>rs-embed</code>, its most important characteristics are:</p>
 <ul>
-<li>fixed-<code>T</code>-frame stack with silent <code>CHW -&gt; T</code> repeat behavior for single-frame inputs: see <a href="#input-contract">Input Contract</a></li>
+<li>provider fetches use <code>RS_EMBED_AGRIFM_FRAMES</code> (default 8) frames; your own <code>TCHW</code> keeps its <code>T</code> and a <code>CHW</code> image is one frame: see <a href="#input-contract">Input Contract</a></li>
 <li>crop-oriented AgriFM S2 normalization statistics (<code>agrifm_stats</code>) as the default path: see <a href="#environment-variables-tuning-knobs">Environment Variables / Tuning Knobs</a></li>
 <li>model feature-grid output <code>(D,H,W)</code> rather than a ViT patch-token reshape: see <a href="#output-semantics">Output Semantics</a></li>
 </ul>
@@ -2594,7 +2594,7 @@
 </tr>
 <tr>
 <td><code>input_chw</code></td>
-<td><code>CHW</code> (<code>C=10</code>, repeated to <code>T</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, padded/truncated to exact <code>T</code>); raw SR <code>0..10000</code>, channels in the band order above</td>
+<td><code>CHW</code> (<code>C=10</code>, one frame, <code>T=1</code>) <strong>or</strong> <code>TCHW</code> (<code>C=10</code>, its own <code>T</code>); raw SR <code>0..10000</code>, channels in the band order above</td>
 </tr>
 <tr>
 <td>Side inputs</td>
@@ -2619,8 +2619,8 @@
 <pre class="mermaid"><code>flowchart LR
     subgraph Input
         F["S2 10-band"] --&gt; T{Temporal?}
-        T -- "multi-frame TCHW" --&gt; USE["Use as-is\n(trim/pad to T)"]
-        T -- "single-frame CHW" --&gt; REP["Repeat to\nT frames"]
+        T -- "multi-frame TCHW" --&gt; USE["Use as-is\n(its own T)"]
+        T -- "single-frame CHW" --&gt; REP["One frame\n(T=1)"]
     end
     subgraph "Video-Swin Backbone"
         USE --&gt; VS["Video-Swin\nencoder"]
@@ -2741,7 +2741,7 @@
 <hr />
 <h2 id="reference">Reference<a class="headerlink" href="#reference" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Single-frame <code>CHW</code> input is silently repeated to <code>T</code> identical frames — this runs but does not represent real temporal variation.</li>
+<li>Single-frame <code>CHW</code> input is embedded as one frame (<code>T=1</code>), as upstream AgriFM takes single-date data; its patch embedding zero-pads time to a multiple of 4, and pretraining used 3–32 frames, so prefer real <code>TCHW</code> input.</li>
 <li>Output is a Video-Swin feature-map grid, not ViT patch tokens — the spatial dimensions are backbone-dependent, not <code>image_size / patch_size</code>.</li>
 <li>The default normalization (<code>agrifm_stats</code>) uses crop-oriented statistics; <code>unit_scale</code> may be more appropriate for non-agricultural scenes.</li>
 </ul>
