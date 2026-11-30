@@ -103,6 +103,9 @@ _THOR_MODALITY_MODEL_BANDS = {
     "s1": tuple(_THOR_S1_MODEL_BANDS),
 }
 
+# THOR pretraining statistics, from NORMALIZATION in FM4CS/THOR
+# thor/data/thor_dataset_base.py. S2 is reflectance (DN / 10000), in
+# _S2_SR_10_BANDS order.
 _THOR_S2_MEAN = np.array(
     [
         0.176620,
@@ -133,6 +136,11 @@ _THOR_S2_STD = np.array(
     ],
     dtype=np.float32,
 )
+# S1 is backscatter in dB, IW mode at 10 m ("S1-IW-VV-10m"), in VV, VH order.
+_THOR_S1_MEAN = np.array([-12.9850, -20.6958], dtype=np.float32)
+_THOR_S1_STD = np.array([5.0062, 5.8688], dtype=np.float32)
+# THOR's pretraining clamps every standardized band to +-5 sigma (clamp_5_sigma).
+_THOR_Z_CLIP = 5.0
 
 _THOR_VARIANT_TO_MODEL_KEY = {
     "tiny": "thor_v1_tiny",
@@ -635,6 +643,7 @@ def _normalize_s2_for_thor(raw_chw: np.ndarray, *, mode: str) -> np.ndarray:
     if m in {"thor_stats", "zscore", "thor_zscore"}:
         std = np.maximum(_THOR_S2_STD, 1e-6)
         x = (x - _THOR_S2_MEAN[:, None, None]) / std[:, None, None]
+        x = np.clip(x, -_THOR_Z_CLIP, _THOR_Z_CLIP)
         return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
     raise ModelError(
@@ -642,26 +651,68 @@ def _normalize_s2_for_thor(raw_chw: np.ndarray, *, mode: str) -> np.ndarray:
     )
 
 
-def _normalize_s1_for_thor(raw_chw: np.ndarray, *, mode: str) -> np.ndarray:
+def _s1_db_for_thor(raw_chw: np.ndarray, *, linear: bool, fill_value: float) -> np.ndarray:
+    """Raw S1 VV/VH (linear or dB) -> dB, with nodata pixels set to NaN.
+
+    Non-finite pixels and pixels equal to ``fill_value`` are nodata, and so is
+    linear backscatter <= 0, which has no dB value.
+    """
+    x = np.asarray(raw_chw, dtype=np.float32)
+    nodata = ~np.isfinite(x) | (x == np.float32(fill_value))
+    valid = x[~nodata]
+    # Backscatter sits well below 0 dB almost everywhere, so the sign of the data
+    # tells the two scales apart; a mismatch would otherwise be silently wrong.
+    if linear and valid.size and float(np.mean(valid < 0)) > 0.5:
+        raise ModelError(
+            "THOR S1 expects linear backscatter (use_float_linear=True) but the input "
+            "looks dB-scaled (mostly negative values). Pass a sensor with "
+            "use_float_linear=False for dB input."
+        )
+    if not linear and valid.size and not bool(np.any(valid < 0)):
+        raise ModelError(
+            "THOR S1 expects dB backscatter (use_float_linear=False) but the input has "
+            "no negative values and looks linear. Pass a sensor with "
+            "use_float_linear=True for linear input."
+        )
+    if linear:
+        nodata |= x <= 0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            x = 10.0 * np.log10(x)
+    db = np.array(x, dtype=np.float32)
+    db[nodata] = np.nan
+    return db
+
+
+def _normalize_s1_for_thor(
+    raw_chw: np.ndarray,
+    *,
+    mode: str,
+    linear: bool = True,
+    fill_value: float = 0.0,
+) -> np.ndarray:
     if raw_chw.ndim != 3 or int(raw_chw.shape[0]) != len(_S1_VVVH_BANDS):
         raise ModelError(f"Expected CHW with 2 S1 bands, got {getattr(raw_chw, 'shape', None)}")
 
-    x = np.asarray(raw_chw, dtype=np.float32)
-    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-
     m = str(mode).lower().strip()
     if m in {"raw", "none", "off"}:
-        return x.astype(np.float32)
-    if m in {
-        "thor_stats",
-        "default",
-        "auto",
-        "s1_log_normalize",
-        "log_normalize",
-        "log1p",
-        "log1p_p99",
-    }:
-        return _normalize_s1_vvvh_chw(x)
+        x = np.asarray(raw_chw, dtype=np.float32)
+        return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+    if m in {"s1_log_normalize", "log_normalize", "log1p", "log1p_p99"}:
+        # Shared rs-embed scaling (log1p, then / per-image p99); not THOR's own.
+        x = np.asarray(raw_chw, dtype=np.float32)
+        return _normalize_s1_vvvh_chw(np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0))
+    if m in {"thor_stats", "zscore", "thor_zscore", "default", "auto"}:
+        db = _s1_db_for_thor(raw_chw, linear=linear, fill_value=fill_value)
+        # THOR's pretraining loader fills nodata with the band's mean over the
+        # image; a band with no valid pixel takes the pretraining mean (z = 0).
+        for c in range(db.shape[0]):
+            missing = np.isnan(db[c])
+            if missing.all():
+                db[c] = _THOR_S1_MEAN[c]
+            elif missing.any():
+                db[c][missing] = np.nanmean(db[c])
+        z = (db - _THOR_S1_MEAN[:, None, None]) / _THOR_S1_STD[:, None, None]
+        return np.clip(z, -_THOR_Z_CLIP, _THOR_Z_CLIP).astype(np.float32)
 
     raise ModelError(
         "Unknown THOR S1 normalization mode "
@@ -1119,7 +1170,8 @@ class THORBaseEmbedder(EmbedderBase):
             "notes": [
                 "Loads THOR through a fully vendored local runtime.",
                 "Default weights come from Hugging Face FM4CS/THOR-1.0-base when pretrained=true.",
-                "modality='s1' uses a VV/VH Sentinel-1 branch with shared S1 log-style normalization.",
+                "modality='s1' converts VV/VH backscatter to dB and standardizes it with "
+                "THOR's pretraining statistics.",
             ],
         }
 
@@ -1328,7 +1380,12 @@ class THORBaseEmbedder(EmbedderBase):
         )
 
         if modality == "s1":
-            x_chw = _normalize_s1_for_thor(raw_prepped, mode=normalize_mode)
+            x_chw = _normalize_s1_for_thor(
+                raw_prepped,
+                mode=normalize_mode,
+                linear=use_float_linear,
+                fill_value=fill_value,
+            )
         else:
             x_chw = _normalize_s2_for_thor(raw_prepped, mode=normalize_mode)
         effective_image_size = int(prep_meta["effective_image_size"])

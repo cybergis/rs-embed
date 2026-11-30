@@ -54,9 +54,9 @@ Provider-only backend (`gee` / `auto`). `TemporalSpec` is normalized to a range 
 | Modality       | Collection                    | Bands (order)                                | `input_chw`                        | Default normalization              | Extra fetch fields                                                        |
 | -------------- | ----------------------------- | -------------------------------------------- | ---------------------------------- | ---------------------------------- | ------------------------------------------------------------------------- |
 | `s2` (default) | `COPERNICUS/S2_SR_HARMONIZED` | `B2,B3,B4,B5,B6,B7,B8,B8A,B11,B12` (10-band) | `CHW`, `C=10`, raw SR `0..10000`   | `thor_stats` z-score after `/10000` | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`     |
-| `s1`           | `COPERNICUS/S1_GRD_FLOAT`     | `VV, VH` (2-band)                            | `CHW`, `C=2` in `VV,VH`, raw VV/VH | shared S1 `log1p` + p99 scaling    | `use_float_linear=True`, `s1_require_iw=True`, `s1_relax_iw_on_empty=True` |
+| `s1`           | `COPERNICUS/S1_GRD_FLOAT`     | `VV, VH` (2-band)                            | `CHW`, `C=2` in `VV,VH`, raw VV/VH | `thor_stats` z-score in dB         | `use_float_linear=True`, `s1_require_iw=True`, `s1_relax_iw_on_empty=True` |
 
-Before normalization, the adapter clips NaN/Inf values and clamps raw SR to `0..10000`. Set `RS_EMBED_THOR_NORMALIZE=none` to bypass the default normalization on either modality.
+`thor_stats` follows THOR's pretraining: S2 SR is clamped to `0..10000`, divided by `10000` and standardized with THOR's per-band mean/std; S1 VV/VH is converted to dB (`10·log10`, or used as is with `use_float_linear=False`) and standardized with THOR's IW 10 m statistics (VV −12.985 ± 5.006 dB, VH −20.696 ± 5.869 dB). Both are then clipped to ±5σ. S1 nodata (`fill_value`, non-finite, or linear values ≤ 0) takes the band's mean over the image, as THOR's loader fills it. `RS_EMBED_THOR_NORMALIZE=s1_log_normalize` gives the earlier S1 scaling (`log1p`, then divided by the image's 99th percentile), and `none` bypasses normalization on either modality.
 
 ---
 
@@ -98,7 +98,7 @@ flowchart LR
 | `RS_EMBED_THOR_PRETRAINED`        | `1`            | Use pretrained weights (HF default path)                                                        |
 | `RS_EMBED_THOR_IMG`               | `288`          | Resize target image size                                                                        |
 | `RS_EMBED_THOR_RESIZE_MODE`       | `native_snap`  | `native_snap` keeps bounded snapped native sides; `fixed` always resizes to `RS_EMBED_THOR_IMG` |
-| `RS_EMBED_THOR_NORMALIZE`         | `thor_stats`   | S2: `thor_stats`, `unit_scale`, or `none`; S1: `thor_stats` (shared S1 log normalize) or `none` |
+| `RS_EMBED_THOR_NORMALIZE`         | `thor_stats`   | S2: `thor_stats`, `unit_scale`, or `none`; S1: `thor_stats`, `s1_log_normalize`, or `none`      |
 | `RS_EMBED_THOR_GROUP_MERGE`       | `mean`         | THOR group-grid aggregation: `mean`, `sum`, `concat`                                            |
 | `RS_EMBED_THOR_PATCH_SIZE`        | `8`            | THOR flexi patch size parameter                                                                 |
 | `RS_EMBED_THOR_SHAPE_ADJUST`      | `crop`         | Side `native_snap` snaps from for near-square inputs: `crop` (short side) or `pad` (long side)  |

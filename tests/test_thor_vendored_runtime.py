@@ -749,3 +749,143 @@ def test_enable_alibi_for_timm_patches_block_and_attention():
     blk = Block(dim=8, num_heads=2, qkv_bias=True)
     z = blk(x, alibi)
     assert z.shape == x.shape
+
+
+# THOR's pretraining S1 statistics (dB), VV then VH.
+_S1_DB_MEAN = np.array([-12.9850, -20.6958], dtype=np.float32)
+_S1_DB_STD = np.array([5.0062, 5.8688], dtype=np.float32)
+
+
+def _s1_db_image(vv_db, vh_db, hw=4):
+    return np.stack(
+        [np.full((hw, hw), vv_db, dtype=np.float32), np.full((hw, hw), vh_db, dtype=np.float32)]
+    )
+
+
+def test_thor_s1_thor_stats_standardizes_db_with_pretraining_stats():
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+
+    # One standard deviation above THOR's mean, in dB, on both bands.
+    db = _s1_db_image(*(_S1_DB_MEAN + _S1_DB_STD))
+    z_db = _normalize_s1_for_thor(db, mode="thor_stats", linear=False)
+    z_lin = _normalize_s1_for_thor(10.0 ** (db / 10.0), mode="thor_stats", linear=True)
+
+    np.testing.assert_allclose(z_db, 1.0, atol=1e-5)
+    np.testing.assert_allclose(z_lin, z_db, atol=1e-4)
+    assert z_db.dtype == np.float32
+
+
+def test_thor_s1_thor_stats_does_not_depend_on_the_rest_of_the_scene():
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+
+    lin = 10.0 ** (_s1_db_image(-13.0, -20.0) / 10.0)
+    brighter = lin.copy()
+    brighter[:, 0, 0] = 1.0  # a 0 dB corner reflector elsewhere in the scene
+
+    z = _normalize_s1_for_thor(lin, mode="thor_stats")
+    z_bright = _normalize_s1_for_thor(brighter, mode="thor_stats")
+
+    np.testing.assert_allclose(z_bright[:, 1:, 1:], z[:, 1:, 1:])
+
+
+def test_thor_s1_thor_stats_clips_to_five_sigma():
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+
+    z = _normalize_s1_for_thor(_s1_db_image(40.0, -80.0), mode="thor_stats", linear=False)
+
+    np.testing.assert_allclose(z[0], 5.0)
+    np.testing.assert_allclose(z[1], -5.0)
+
+
+def test_thor_s1_thor_stats_fills_nodata_with_the_band_image_mean():
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+
+    vv = np.array([[-10.0, -14.0], [0.0, np.nan]], dtype=np.float32)  # 0.0 is fill_value
+    vh = np.zeros((2, 2), dtype=np.float32)  # all nodata
+    z = _normalize_s1_for_thor(np.stack([vv, vh]), mode="thor_stats", linear=False)
+
+    expected_fill = (-12.0 - _S1_DB_MEAN[0]) / _S1_DB_STD[0]
+    np.testing.assert_allclose(z[0, 1, :], expected_fill, atol=1e-5)
+    np.testing.assert_allclose(z[1], 0.0)
+    assert np.isfinite(z).all()
+
+
+def test_thor_s1_thor_stats_treats_nonpositive_linear_as_nodata():
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+
+    lin = 10.0 ** (_s1_db_image(-13.0, -20.0) / 10.0)
+    lin[:, 0, 0] = 0.0
+    lin[:, 0, 1] = -1e-3
+
+    z = _normalize_s1_for_thor(lin, mode="thor_stats")
+
+    # Every valid pixel is the same, so nodata takes exactly their value.
+    np.testing.assert_allclose(z[:, 0, :2], np.repeat(z[:, 1, 1:2], 2, axis=1), atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("raw", "linear", "message"),
+    [
+        (_s1_db_image(-13.0, -20.0), True, "looks dB-scaled"),
+        (10.0 ** (_s1_db_image(-13.0, -20.0) / 10.0), False, "looks linear"),
+    ],
+)
+def test_thor_s1_thor_stats_refuses_the_wrong_scale(raw, linear, message):
+    from rs_embed.core.errors import ModelError
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+
+    with pytest.raises(ModelError, match=message):
+        _normalize_s1_for_thor(raw, mode="thor_stats", linear=linear)
+
+
+def test_thor_s1_log_normalize_keeps_the_previous_scaling():
+    from rs_embed.embedders.onthefly_thor import _normalize_s1_for_thor
+    from rs_embed.providers.fetch import normalize_s1_vvvh_chw
+
+    rng = np.random.default_rng(0)
+    lin = rng.uniform(1e-3, 0.5, size=(2, 8, 8)).astype(np.float32)
+
+    np.testing.assert_array_equal(
+        _normalize_s1_for_thor(lin, mode="s1_log_normalize"), normalize_s1_vvvh_chw(lin)
+    )
+
+
+def test_thor_s2_thor_stats_clips_to_five_sigma():
+    from rs_embed.embedders.onthefly_thor import _normalize_s2_for_thor
+
+    # Saturated SWIR2 is (1 - 0.175772) / 0.156223 = 5.28 sigma above THOR's mean.
+    z = _normalize_s2_for_thor(np.full((10, 2, 2), 10000.0, dtype=np.float32), mode="thor_stats")
+
+    np.testing.assert_allclose(z[9], 5.0)
+    assert float(z.max()) == 5.0
+
+
+def test_thor_get_embedding_s1_feeds_db_input_standardized(monkeypatch):
+    import rs_embed.embedders.onthefly_thor as thor
+
+    emb = _thor_with_fake_forward(monkeypatch, grid_side=36)
+    seen = {}
+    forward = thor._thor_forward_single
+
+    def _capture(model, x_chw, *, device, group_merge):
+        seen["x"] = np.asarray(x_chw)
+        return forward(model, x_chw, device=device, group_merge=group_merge)
+
+    monkeypatch.setattr(thor, "_thor_forward_single", _capture)
+    emb.get_embedding(
+        spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=1440),
+        temporal=TemporalSpec.range("2020-06-01", "2020-08-31"),
+        sensor=SensorSpec(
+            collection="COPERNICUS/S1_GRD",
+            bands=("VV", "VH"),
+            modality="s1",
+            use_float_linear=False,
+        ),
+        output=OutputSpec.pooled(),
+        backend="gee",
+        device="cpu",
+        input_chw=_s1_db_image(*(_S1_DB_MEAN - _S1_DB_STD), hw=288),
+    )
+
+    assert seen["x"].shape == (2, 288, 288)
+    np.testing.assert_allclose(seen["x"], -1.0, atol=1e-5)
