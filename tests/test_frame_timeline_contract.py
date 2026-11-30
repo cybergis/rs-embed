@@ -9,7 +9,7 @@ timeline, every model re-derived evenly spaced dates from the window here.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
@@ -108,3 +108,90 @@ def test_declared_acquisition_dates_reach_the_time_encoding(model, monkeypatch):
     with pytest.raises(_Stop):
         get_embedding_from_data(model, _user_data(model, dates, multi=multi), device="cpu")
     assert seen == [list(dates)]
+
+
+# ── provider fetches (get_embedding with TemporalSpec.at) ───────────
+
+
+def _install_fake_fetches(monkeypatch, module, fetched: list):
+    """Fake provider fetches that record the bins asked for and return random frames."""
+    import rs_embed.api as api_mod
+    from rs_embed.providers import fetch as provider_fetch
+    from rs_embed.tools import runtime
+
+    rng = np.random.default_rng(0)
+
+    def multi(provider, *, bins, bands, **kw):
+        fetched.append(tuple(tuple(b) for b in bins))
+        return rng.uniform(500, 3000, (len(bins), len(bands), 64, 64)).astype(np.float32)
+
+    def binned(provider, *, bins, bands, **kw):
+        fetched.append(tuple(tuple(b) for b in bins))
+        arr = rng.uniform(500, 3000, (len(bins), len(bands), 64, 64)).astype(np.float32)
+        return arr, {"frames": [], "n_empty": 0}
+
+    def single(provider, *, temporal, **kw):
+        fetched.append(((temporal.start, temporal.end),))
+        bands = kw.get("bands") or kw["sensor"].bands
+        return rng.uniform(500, 3000, (len(bands), 64, 64)).astype(np.float32)
+
+    for target in (module, provider_fetch):
+        for name, fake in (
+            ("fetch_multiframe_patch_raw_tchw", multi),
+            ("fetch_collection_binned_raw_tchw", binned),
+            ("fetch_collection_patch_chw", single),
+            ("fetch_sensor_patch_chw", single),
+        ):
+            for attr in (name, f"_{name}"):
+                if hasattr(target, attr):
+                    monkeypatch.setattr(target, attr, fake)
+    monkeypatch.setattr(runtime, "_fetch_sensor_patch_chw", single)
+    for mod in (api_mod, runtime):
+        monkeypatch.setattr(mod, "provider_factory_for_backend", lambda b: lambda: object())
+
+
+@pytest.mark.parametrize("model", sorted(_SPIES))
+def test_declared_dates_of_a_provider_fetch_reach_the_time_encoding(model, monkeypatch):
+    from rs_embed import get_embedding
+
+    module, names, frame_dates, stubs = _SPIES[model]
+    for name, stub in stubs.items():
+        monkeypatch.setattr(module, name, stub)
+    fetched: list = []
+    _install_fake_fetches(monkeypatch, module, fetched)
+    seen: list[list[str]] = []
+
+    def _spy(*args, **kwargs):
+        seen.append(frame_dates(args, kwargs))
+        raise _Stop
+
+    for name in (names,) if isinstance(names, str) else names:
+        monkeypatch.setattr(module, name, _spy)
+
+    dates = _DATES if model != "clay" else _DATES[2:3]  # clay embeds one image
+    with pytest.raises(_Stop):
+        get_embedding(model, spatial=_POINT, temporal=TemporalSpec.at(*dates), backend="gee")
+    one_day_bins = tuple(
+        (d, (date.fromisoformat(d) + timedelta(days=1)).isoformat()) for d in dates
+    )
+    assert fetched == [one_day_bins]  # each declared date fetched as its own day
+    assert seen == [list(dates)]
+
+
+def test_a_single_image_model_refuses_several_declared_dates(monkeypatch):
+    """One composite cannot stand for several acquisitions: refused before any request."""
+    from rs_embed import get_embedding
+    from rs_embed.core.errors import ModelError
+
+    for target in ("rs_embed.api", "rs_embed.tools.runtime"):
+        monkeypatch.setattr(f"{target}.provider_factory_for_backend", lambda b: lambda: object())
+    with pytest.raises(ModelError, match="declares 2 acquisition dates"):
+        get_embedding("clay", spatial=_POINT, temporal=TemporalSpec.at(*_DATES[:2]), backend="gee")
+
+
+def test_precomputed_models_refuse_declared_dates():
+    from rs_embed import get_embedding
+    from rs_embed.core.errors import SpecError
+
+    with pytest.raises(SpecError, match="precomputed embeddings looked up by year"):
+        get_embedding("tessera", spatial=_POINT, temporal=TemporalSpec.at(*_DATES))

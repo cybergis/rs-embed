@@ -62,6 +62,9 @@ class EmbedderBase:
     # encodings derived from ``spatial``); requests without a spatial (such as
     # ungeoreferenced user-provided data) must be refused, never fabricated.
     _requires_georef: bool = False
+    # Serves precomputed embeddings (looked up by year) instead of running an
+    # encoder on fetched imagery: no provider input, no per-frame dates.
+    _is_precomputed: bool = False
     # The forward pass encodes acquisition time (month, day of year, ...).
     # Such models take every frame date from ``resolve_frame_timeline`` and
     # declare how their pretraining dated frames; ``None`` = no time encoding.

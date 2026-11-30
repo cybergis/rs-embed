@@ -58,7 +58,7 @@ TemporalSpec.range("2022-06-01", "2022-09-01")
 TemporalSpec.at("2022-04-03", "2022-04-13", "2022-07-22")  # one acquisition date per frame
 ```
 
-`TemporalSpec.at(...)` declares when each frame of your own imagery was acquired (see [Bring Your Own Data](user_data.md)): dates are ISO strings or `date` objects, strictly increasing, in frame order, and the window becomes `[first date, last date + 1 day)`. Time-encoding models encode these dates instead of dates inferred from the window. Provider fetches (`get_embedding`, `get_embeddings_batch`, `export_batch`) refuse it for now.
+`TemporalSpec.at(...)` declares when each frame of your own imagery was acquired (see [Bring Your Own Data](user_data.md)): dates are ISO strings or `date` objects, strictly increasing, in frame order, and the window becomes `[first date, last date + 1 day)`. Time-encoding models encode these dates instead of dates inferred from the window. Provider fetches (`get_embedding`, `get_embeddings_batch`, `export_batch`) fetch each declared date as one frame; see [Frame dates](temporal_sampling.md#frame-dates). Precomputed models, which look embeddings up by year, refuse it.
 
 !!! warning "Temporal range is a window"
     `TemporalSpec.range(start, end)` is treated as a half-open interval `[start, end)`, so `end` is excluded.

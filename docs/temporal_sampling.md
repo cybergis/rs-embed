@@ -95,7 +95,17 @@ One case puts ordering in your hands: if you bypass fetching and pass your own a
 Each time-encoding model stamps every frame with a date (the "Per-frame time encoding" column above). They all take it from one place, `rs_embed.tools.temporal.resolve_frame_timeline`, and record it as `meta["frame_dates"]` with `meta["frame_dates_source"]`:
 
 - `"window"`: derived from the window. Each frame is dated at the midpoint of its sub-window (`olmoearth`: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.
-- `"acquisition"`: the dates declared for your own imagery with `TemporalSpec.at(...)` (see [Bring Your Own Data](user_data.md)). Provider fetches do not accept them yet.
+- `"acquisition"`: the dates declared with `TemporalSpec.at(...)`, for your own imagery (see [Bring Your Own Data](user_data.md)) or for a provider fetch.
+
+### Fetching declared dates
+
+With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the frames, whatever the model's own sampling (`temporal_mode`, `n_frames`, `RS_EMBED_*_FRAMES` do not apply):
+
+- each date is fetched as its own **UTC day** `[d, d+1)` (GEE filters on `system:time_start`, so this is the date in Sentinel-2 product names); scenes of that day are composited with `SensorSpec.composite`;
+- the scene-level `cloudy_pct` filter is **skipped**, since you chose the scene and its tile-wide cloud cover says little about your ROI. rs-embed applies **no cloud mask**, so a cloudy scene goes to the model as it is;
+- a date without imagery over the ROI raises an error naming it; it is never back-filled from other dates. A large ROI fetched in pieces raises when any piece has no imagery that day;
+- a model that embeds one image (`clay`, `dofa`, `remoteclip`, ...) takes exactly one date, and `temporal_mode="single"` refuses several dates;
+- precomputed models (`tessera`, `gse`, `copernicus`) look embeddings up by year and refuse declared dates.
 
 Declared dates are compared with the model's pretraining regime: more frames than it saw (`meta["frame_count_out_of_range"]`) or, for `prithvi`, frames further apart than 184 days (`meta["temporal_spacing_out_of_range"]`) emit a `UserWarning` but are not refused. Their meta reports `temporal_sampling: "acquisition"` instead of the window's sampling plan, and a declared frame a model leaves out (`prithvi`: identical to an earlier frame; `olmoearth`: no valid pixels) is listed in `meta["dropped_frame_dates"]` with a `UserWarning`.
 
