@@ -176,14 +176,21 @@ def test_declared_dates_replace_every_models_own_sampling(monkeypatch):
     assert get_embedder_cls("anysat")().plan_frames(window).n_frames == 3
 
 
-def test_single_mode_cannot_take_several_declared_dates():
+def test_window_sampling_options_do_not_apply_to_declared_dates(monkeypatch):
+    """Declared dates are the frames; temporal_mode and frame counts only sample windows."""
     t = TemporalSpec.at("2022-04-03", "2022-07-22")
-    with pytest.raises(ModelError, match="temporal_mode='single'"):
-        get_embedder_cls("galileo")().plan_frames(t, {"temporal_mode": "single"})
-    one = get_embedder_cls("galileo")().plan_frames(
-        TemporalSpec.at("2022-04-03"), {"temporal_mode": "single"}
-    )
-    assert one.bins == (("2022-04-03", "2022-04-04"),)
+    galileo = get_embedder_cls("galileo")()
+    for cfg in ({"temporal_mode": "single"}, {"temporal_mode": "SINGLE"}, {"n_frames": 9}):
+        assert galileo.plan_frames(t, cfg).n_frames == 2
+    monkeypatch.setenv("RS_EMBED_GALILEO_TEMPORAL_MODE", "single")
+    assert galileo.plan_frames(t).n_frames == 2
+
+
+def test_window_sampling_options_are_still_validated_with_declared_dates():
+    t = TemporalSpec.at("2022-04-03", "2022-07-22")
+    for model, cfg in [("galileo", {"temporal_mode": "bogus"}), ("prithvi", {"max_frames": 0})]:
+        with pytest.raises(ModelError):
+            get_embedder_cls(model)().plan_frames(t, cfg)
 
 
 def test_default_sampling_fetches_the_whole_window_once():

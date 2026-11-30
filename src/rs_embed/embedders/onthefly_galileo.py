@@ -901,7 +901,12 @@ class GalileoEmbedder(EmbedderBase):
             t, n_frames=source_frames, regime=self._temporal_regime, bins=plan.bins
         )
         timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="Galileo")
-        sampling_meta = frame_sampling_meta(timeline, plan.meta)
+        # The window's sampling plan describes the input only when the input is
+        # that plan's frames (a provider fetch); a provided image or series of
+        # another length reports just its own frame count (temporal_mode below).
+        sampling_meta = frame_sampling_meta(
+            timeline, plan.meta if source_frames == plan.n_frames else {}
+        )
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.

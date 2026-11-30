@@ -12,7 +12,6 @@ from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
 from ..tools.spatial import FULL_WINDOW, square_spatial
 from ..tools.temporal import FramePlan, TemporalRegime, declared_frame_plan, equal_frame_plan
-from .config import model_config_value
 from .meta import temporal_to_range
 from .shared import require_sensor_bands
 
@@ -161,22 +160,18 @@ class EmbedderBase:
 
         Every path that fetches or dates frames (direct fetch, batch, API and
         export prefetch) calls this with the request's *model_config*, so they
-        all fetch the same frames. Declared acquisition dates
-        (``TemporalSpec.at``) are the frames, one day each, whatever the model's
-        own sampling; a window is sampled by :meth:`sample_frames`.
+        all fetch the same frames. A window is sampled by :meth:`sample_frames`.
+        Declared acquisition dates (``TemporalSpec.at``) are the frames, one day
+        each: window sampling options (``temporal_mode``, frame counts) do not
+        apply to them, though they are still validated.
 
         Not meant to be overridden: override :meth:`sample_frames`.
         """
         t = temporal_to_range(temporal)
+        window_plan = self.sample_frames(t, model_config)  # also validates the config
         if t.dates is None:
-            return self.sample_frames(t, model_config)
-        plan = declared_frame_plan(t)
-        if plan.n_frames > 1 and model_config_value(model_config, "temporal_mode") == "single":
-            raise ModelError(
-                f"temporal_mode='single' embeds one composite, but TemporalSpec.at declares "
-                f"{plan.n_frames} acquisition dates; drop temporal_mode or declare one date."
-            )
-        return plan
+            return window_plan
+        return declared_frame_plan(t)
 
     def sample_frames(
         self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None

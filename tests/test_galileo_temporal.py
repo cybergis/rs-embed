@@ -299,9 +299,26 @@ def test_declared_dates_replace_the_window_sampling_plan_in_meta(monkeypatch):
     assert meta["frame_dates_source"] == "acquisition"
 
 
-def test_window_series_keeps_the_sampling_plan_in_meta(monkeypatch):
-    meta, _ = _embed(monkeypatch, _series(3), TemporalSpec.range("2022-04-01", "2022-07-01"))
+def test_a_series_of_the_plans_frames_keeps_the_sampling_plan_in_meta(monkeypatch):
+    window = TemporalSpec.range("2022-06-01", "2022-09-01")  # planned as 4 frames, 23 days apart
+    meta, _ = _embed(monkeypatch, _series(4), window)
     assert (meta["temporal_mode"], meta["temporal_sampling"]) == ("multi", "equal_divided")
+    assert meta["effective_stride_days"] == 23
+
+
+@pytest.mark.parametrize("data", [_series(1)[0], _series(6)], ids=["image", "6-frame series"])
+def test_provided_frames_of_another_count_do_not_report_the_window_plan(monkeypatch, data):
+    meta, _ = _embed(monkeypatch, data, TemporalSpec.range("2022-06-01", "2022-09-01"))
+    assert meta["temporal_mode"] == ("single" if data.ndim == 3 else "multi")
+    assert "temporal_sampling" not in meta and "effective_stride_days" not in meta
+
+
+def test_declared_dates_of_user_data_ignore_temporal_mode(monkeypatch):
+    """temporal_mode only samples a window; it refused a declared series before."""
+    t = TemporalSpec.at("2022-04-03", "2022-04-13", "2022-04-20")
+    meta, months = _embed(monkeypatch, _series(3), t, model_config={"temporal_mode": "single"})
+    assert months == [3, 3, 3]
+    assert meta["temporal_sampling"] == "acquisition"
 
 
 def test_month_override_is_recorded_next_to_the_declared_dates(monkeypatch):

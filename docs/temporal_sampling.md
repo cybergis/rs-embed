@@ -99,12 +99,12 @@ Each time-encoding model stamps every frame with a date (the "Per-frame time enc
 
 ### Fetching declared dates
 
-With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the frames, whatever the model's own sampling (`temporal_mode`, `n_frames`, `RS_EMBED_*_FRAMES` do not apply):
+With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the frames, whatever the model's own sampling: window sampling options (`temporal_mode`, `n_frames`, `max_frames`, `RS_EMBED_*_FRAMES`) do not apply to them, though invalid values still raise:
 
 - each date is fetched as its own **UTC day** `[d, d+1)` (GEE filters on `system:time_start`, so this is the date in Sentinel-2 product names); scenes of that day are composited with `SensorSpec.composite`;
 - the scene-level `cloudy_pct` filter is **skipped**, since you chose the scene and its tile-wide cloud cover says little about your ROI. rs-embed applies **no cloud mask**, so a cloudy scene goes to the model as it is;
 - a date without imagery over the ROI raises an error naming it; it is never back-filled from other dates. Where that day's scene covers only part of the ROI, the rest is `fill_value`, as in any composite;
-- a model that embeds one image (`clay`, `dofa`, `remoteclip`, ...) takes exactly one date, and `temporal_mode="single"` refuses several dates;
+- a model that embeds one image (`clay`, `dofa`, `remoteclip`, ...) takes exactly one date;
 - precomputed models (`tessera`, `gse`, `copernicus`) look embeddings up by year and refuse declared dates.
 
 Declared dates are compared with the model's pretraining regime: more frames than it saw (`meta["frame_count_out_of_range"]`) or, for `prithvi`, frames further apart than 184 days (`meta["temporal_spacing_out_of_range"]`) emit a `UserWarning` but are not refused. Their meta reports `temporal_sampling: "acquisition"` instead of the window's sampling plan, and a declared frame a model leaves out (`prithvi`: identical to an earlier frame; `olmoearth`: no valid pixels) is listed in `meta["dropped_frame_dates"]` with a `UserWarning`.
