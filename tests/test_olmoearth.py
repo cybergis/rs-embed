@@ -1309,6 +1309,26 @@ def test_series_not_matching_the_30_day_bins_is_dated_by_splitting_the_window():
     assert item.date_str is None
 
 
+def test_single_bin_series_is_dated_at_the_bin_start():
+    """A window shorter than 30 days is one bin; its frame keeps the bin start."""
+    t = TemporalSpec.range("2022-06-20", "2022-07-15")
+    bins, stretched = oe._temporal_bins(t)
+    assert len(bins) == 1
+    x = np.random.uniform(0, 3000, (1, 12, 8, 8)).astype(np.float32)
+    item = oe._prepare_input(
+        x,
+        t,
+        bins=bins,
+        stretched=stretched,
+        modality="s2",
+        image_size=32,
+        patch_size=4,
+        shape_adjust="pad",
+    )
+    assert item.mode == "multi"
+    assert item.timestamps == [(20, 5, 2022)]  # not the window midpoint (2 July)
+
+
 def test_declared_acquisition_dates_are_the_olmoearth_timestamps():
     t = TemporalSpec.at("2022-06-02", "2022-06-12", "2022-08-25")
     bins, stretched = oe._temporal_bins(t)

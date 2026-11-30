@@ -119,9 +119,11 @@ class TemporalSpec:
     dates: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
-        # Keep the spec hashable (batches group items by TemporalSpec).
-        if self.dates is not None and not isinstance(self.dates, tuple):
-            object.__setattr__(self, "dates", tuple(self.dates))
+        # One canonical form however the dates are given: a hashable tuple
+        # (batches group items by TemporalSpec) of 'YYYY-MM-DD' strings, the
+        # form every model's time encoding parses.
+        if self.dates is not None:
+            object.__setattr__(self, "dates", _normalize_frame_dates(self.dates))
 
     if TYPE_CHECKING:
         # Runtime constructor is ``_year_spec``, attached below the class: a
@@ -182,10 +184,10 @@ class TemporalSpec:
             dates = tuple(dates[0])
         if not dates:
             raise SpecError("TemporalSpec.at requires at least one date.")
-        parsed = tuple(_parse_frame_date(d) for d in dates)
-        iso = tuple(d.isoformat() for d in parsed)
-        end = parsed[-1] + timedelta(days=1)
-        _validate_frame_dates(iso, parsed[0], end)
+        iso = _normalize_frame_dates(dates)
+        first = date.fromisoformat(iso[0])
+        end = date.fromisoformat(iso[-1]) + timedelta(days=1)
+        _validate_frame_dates(iso, first, end)
         return TemporalSpec(mode="range", start=iso[0], end=end.isoformat(), dates=iso)
 
     def validate(self) -> None:
@@ -239,6 +241,21 @@ def _parse_frame_date(value: str | date) -> date:
         return datetime.fromisoformat(text).date()
     except ValueError as e:
         raise SpecError(f"TemporalSpec dates must be ISO dates 'YYYY-MM-DD', got {value!r}.") from e
+
+
+def _normalize_frame_dates(dates: Any) -> tuple[str, ...]:
+    if isinstance(dates, (str, bytes, date)):
+        raise SpecError(
+            f"TemporalSpec.dates must be a sequence of dates, one per frame, got {dates!r}; "
+            "build it with TemporalSpec.at(...)."
+        )
+    try:
+        items = tuple(dates)
+    except TypeError as e:
+        raise SpecError(
+            f"TemporalSpec.dates must be a sequence of dates, one per frame, got {dates!r}."
+        ) from e
+    return tuple(_parse_frame_date(d).isoformat() for d in items)
 
 
 def _validate_frame_dates(dates: tuple[str, ...], start: date, end: date) -> None:

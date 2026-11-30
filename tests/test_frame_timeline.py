@@ -59,6 +59,13 @@ def test_matching_bins_are_dated_by_the_anchor():
     )
 
 
+@pytest.mark.parametrize("regime, expected", [(START, "2022-06-20"), (MID, "2022-07-02")])
+def test_a_single_matching_bin_is_dated_by_the_anchor(regime, expected):
+    t = TemporalSpec.range("2022-06-20", "2022-07-15")
+    tl = resolve_frame_timeline(t, n_frames=1, regime=regime, bins=[("2022-06-20", "2022-07-15")])
+    assert tl == FrameTimeline((expected,), "window")
+
+
 def test_bins_of_another_count_fall_back_to_equal_split():
     bins = [("2022-04-01", "2022-05-01")] * 7
     tl = resolve_frame_timeline(WINDOW, n_frames=2, regime=START, bins=bins)

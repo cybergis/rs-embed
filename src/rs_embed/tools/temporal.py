@@ -220,9 +220,10 @@ def resolve_frame_timeline(
 
     1. ``temporal.dates`` (``TemporalSpec.at``) are the acquisition dates and
        must count exactly *n_frames*.
-    2. A single frame is a composite of the whole window, dated at its midpoint.
-    3. *bins* (the time bins the frames were fetched with) are used when they
-       count exactly *n_frames*, each dated by ``regime.anchor``.
+    2. *bins* (the time bins the frames were fetched with) are used when they
+       count exactly *n_frames*, each dated by ``regime.anchor`` -- also for a
+       single bin.
+    3. A single frame is a composite of the whole window, dated at its midpoint.
     4. Otherwise the window is split into *n_frames* equal bins, dated by
        ``regime.anchor``; a window too short to split that far repeats its
        last date.
@@ -238,11 +239,11 @@ def resolve_frame_timeline(
             )
         return FrameTimeline(tuple(temporal.dates), "acquisition")
     start, end = temporal_to_start_end(temporal)
+    if bins is not None and len(bins) == n:
+        return FrameTimeline(tuple(_bin_date(a, b, regime.anchor) for a, b in bins), "window")
     if n == 1:
         return FrameTimeline((midpoint_date(start, end),), "window")
-    if bins is None or len(bins) != n:
-        bins = split_date_range(start, end, n)
-    dates = [_bin_date(a, b, regime.anchor) for a, b in bins]
+    dates = [_bin_date(a, b, regime.anchor) for a, b in split_date_range(start, end, n)]
     dates += [dates[-1]] * (n - len(dates))
     return FrameTimeline(tuple(dates), "window")
 

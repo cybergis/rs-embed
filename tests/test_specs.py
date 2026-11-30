@@ -168,6 +168,37 @@ def test_temporal_spec_dates_list_is_stored_as_a_hashable_tuple():
     )
 
 
+def test_temporal_spec_constructor_normalizes_dates_like_at():
+    from datetime import date, datetime
+
+    ts = TemporalSpec(
+        mode="range",
+        start="2022-01-01",
+        end="2022-02-01",
+        dates=(date(2022, 1, 5), datetime(2022, 1, 9, 10, 30), "2022-01-12T08:00:00"),
+    )
+    assert ts.dates == ("2022-01-05", "2022-01-09", "2022-01-12")
+    assert ts == TemporalSpec(
+        mode="range",
+        start="2022-01-01",
+        end="2022-02-01",
+        dates=("2022-01-05", "2022-01-09", "2022-01-12"),
+    )
+
+
+@pytest.mark.parametrize(
+    "dates, match",
+    [
+        ("2022-01-05", "sequence of dates"),
+        (5, "sequence of dates"),
+        (("2022/01/05",), "ISO dates"),
+    ],
+)
+def test_temporal_spec_constructor_rejects_malformed_dates(dates, match):
+    with pytest.raises(SpecError, match=match):
+        TemporalSpec(mode="range", start="2022-01-01", end="2022-02-01", dates=dates)
+
+
 def test_temporal_spec_year_missing():
     ts = TemporalSpec(mode="year", year=None)
     with pytest.raises(SpecError, match="requires year"):
