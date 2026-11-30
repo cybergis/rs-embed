@@ -2608,12 +2608,12 @@
 <td><code>COPERNICUS/S1_GRD_FLOAT</code></td>
 <td><code>VV, VH</code> (2-band)</td>
 <td><code>CHW</code>, <code>C=2</code> in <code>VV,VH</code>, raw VV/VH</td>
-<td>shared S1 <code>log1p</code> + p99 scaling</td>
+<td><code>thor_stats</code> z-score in dB</td>
 <td><code>use_float_linear=True</code>, <code>s1_require_iw=True</code>, <code>s1_relax_iw_on_empty=True</code></td>
 </tr>
 </tbody>
 </table>
-<p>Before normalization, the adapter clips NaN/Inf values and clamps raw SR to <code>0..10000</code>. Set <code>RS_EMBED_THOR_NORMALIZE=none</code> to bypass the default normalization on either modality.</p>
+<p><code>thor_stats</code> follows THOR's pretraining: S2 SR is clamped to <code>0..10000</code>, divided by <code>10000</code> and standardized with THOR's per-band mean/std; S1 VV/VH is converted to dB (<code>10·log10</code>, or used as is with <code>use_float_linear=False</code>) and standardized with THOR's IW 10 m statistics (VV −12.985 ± 5.006 dB, VH −20.696 ± 5.869 dB). Both are then clipped to ±5σ. S1 nodata (<code>fill_value</code>, non-finite, or linear values ≤ 0) takes the band's mean over the image, as THOR's loader fills it. <code>RS_EMBED_THOR_NORMALIZE=s1_log_normalize</code> gives the earlier S1 scaling (<code>log1p</code>, then divided by the image's 99th percentile), and <code>none</code> bypasses normalization on either modality.</p>
 <hr />
 <h2 id="preprocessing-pipeline">Preprocessing Pipeline<a class="headerlink" href="#preprocessing-pipeline" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
@@ -2672,7 +2672,7 @@
 <tr>
 <td><code>RS_EMBED_THOR_NORMALIZE</code></td>
 <td><code>thor_stats</code></td>
-<td>S2: <code>thor_stats</code>, <code>unit_scale</code>, or <code>none</code>; S1: <code>thor_stats</code> (shared S1 log normalize) or <code>none</code></td>
+<td>S2: <code>thor_stats</code>, <code>unit_scale</code>, or <code>none</code>; S1: <code>thor_stats</code>, <code>s1_log_normalize</code>, or <code>none</code></td>
 </tr>
 <tr>
 <td><code>RS_EMBED_THOR_GROUP_MERGE</code></td>
