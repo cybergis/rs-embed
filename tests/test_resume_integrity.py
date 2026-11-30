@@ -303,6 +303,54 @@ def test_request_fingerprint_tracks_input_prep_version_only_when_it_matters(
     assert (_fp() != before) is expect_change
 
 
+def test_request_fingerprint_is_stable_across_processes_for_range_temporal():
+    """Resume compares fingerprints written by an earlier process.
+
+    A range-mode TemporalSpec used to carry the ``year`` constructor as its
+    ``year`` value, whose repr (a memory address) made the fingerprint differ
+    in every process, so range-mode exports never resumed.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "from types import SimpleNamespace\n"
+        "from rs_embed.core.specs import OutputSpec, TemporalSpec\n"
+        "from rs_embed.core.types import ModelConfig\n"
+        "from rs_embed.tools.manifest import export_request_fingerprint\n"
+        "print(export_request_fingerprint(\n"
+        "    models=[ModelConfig(name='m', backend='gee', model_type='onthefly')],\n"
+        "    temporal=TemporalSpec.range('2022-01-01', '2022-06-01'),\n"
+        "    output=OutputSpec.pooled(),\n"
+        "    config=SimpleNamespace(format='npz', save_inputs=False,\n"
+        "                           save_embeddings=True, input_prep=None),\n"
+        "))\n"
+    )
+    runs = [
+        subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        for _ in range(2)
+    ]
+    assert runs[0] and runs[0] == runs[1]
+
+
+def test_temporal_identity_leaves_out_unset_frame_dates():
+    """Adding ``TemporalSpec.dates`` must not change existing export fingerprints."""
+    from rs_embed.tools.serialization import jsonable
+
+    assert jsonable(TemporalSpec.year(2022)) == {
+        "mode": "year",
+        "year": 2022,
+        "start": None,
+        "end": None,
+    }
+    assert jsonable(TemporalSpec.at("2022-04-03", "2022-04-13"))["dates"] == [
+        "2022-04-03",
+        "2022-04-13",
+    ]
+
+
 def test_prefetch_checkpoint_round_trips_fetch_meta():
     """A resumed combined export must get each input's fetch metadata back (#139).
 

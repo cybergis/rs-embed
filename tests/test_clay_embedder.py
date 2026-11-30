@@ -95,9 +95,16 @@ def test_clay_latlon_encoding_matches_official_recipe():
 
 
 def test_clay_time_vec_from_year_temporal():
-    vec, mid = _clay_time_vec(TemporalSpec.year(2021))
-    assert mid == "2021-07-02"
+    vec, timeline = _clay_time_vec(TemporalSpec.year(2021))
+    assert timeline.dates == ("2021-07-02",) and timeline.source == "window"
     assert vec.shape == (4,)
+
+
+def test_clay_time_vec_uses_the_declared_acquisition_date():
+    vec, timeline = _clay_time_vec(TemporalSpec.at("2021-03-10"))
+    assert timeline.dates == ("2021-03-10",) and timeline.source == "acquisition"
+    # week 10 of 52 on the unit circle; hour 0
+    assert np.allclose(vec[:2], [np.sin(10 * 2 * np.pi / 52), np.cos(10 * 2 * np.pi / 52)])
 
 
 # -----------------------------
@@ -246,6 +253,9 @@ def test_clay_tensor_get_embedding_uses_input_chw(monkeypatch):
     np.testing.assert_allclose(seen["latlon"], _normalize_clay_latlon(40.1, -88.2), rtol=1e-6)
     assert out.data.shape == (2,)
     assert out.meta["pooling"] == "model_cls"
+    # the conditioning date is named by what it is, whatever its source
+    assert out.meta["metadata_conditioning"]["date"] == "2023-07-17"
+    assert out.meta["frame_dates"] == ["2023-07-17"]
 
 
 def test_clay_prefetched_input_needs_no_provider(monkeypatch):

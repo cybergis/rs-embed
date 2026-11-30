@@ -3,12 +3,31 @@ from __future__ import annotations
 import warnings
 
 from ..providers import has_provider
-from .errors import ModelError
+from .errors import ModelError, SpecError
 from .specs import OutputSpec, SpatialSpec, TemporalSpec
 
 
+def reject_frame_dates(temporal: TemporalSpec | None) -> None:
+    """Refuse per-frame acquisition dates on entry points that fetch from a provider.
+
+    ``TemporalSpec.at(...)`` declares when each frame of user-provided imagery
+    was acquired; provider fetches still take a window.
+    """
+    if temporal is not None and temporal.dates is not None:
+        raise SpecError(
+            "TemporalSpec.at(...) (per-frame acquisition dates) is currently supported "
+            "only for user-provided data (get_embedding_from_data / "
+            "get_embeddings_batch_from_data). Provider fetches take a window: use "
+            "TemporalSpec.range(start, end)."
+        )
+
+
 def validate_specs(
-    *, spatial: SpatialSpec, temporal: TemporalSpec | None, output: OutputSpec
+    *,
+    spatial: SpatialSpec,
+    temporal: TemporalSpec | None,
+    output: OutputSpec,
+    allow_frame_dates: bool = False,
 ) -> None:
     """Validate spatial/temporal/output specs before inference.
 
@@ -20,6 +39,9 @@ def validate_specs(
         Optional temporal constraint.
     output : OutputSpec
         Output shape/pooling policy.
+    allow_frame_dates : bool
+        Accept per-frame acquisition dates (``TemporalSpec.at``). Only the
+        user-data entry points set it; provider fetches refuse them.
 
     Raises
     ------
@@ -28,7 +50,8 @@ def validate_specs(
         interface level (for example invalid types or unsupported output
         configuration).
     SpecError
-        If the underlying spatial or temporal spec validation fails.
+        If the underlying spatial or temporal spec validation fails, or
+        *temporal* carries per-frame dates without ``allow_frame_dates``.
     """
 
     if not hasattr(spatial, "validate"):
@@ -37,6 +60,8 @@ def validate_specs(
 
     if temporal is not None:
         temporal.validate()
+    if not allow_frame_dates:
+        reject_frame_dates(temporal)
 
     if output.mode not in ("grid", "pooled"):
         raise ModelError(f"Unknown output mode: {output.mode}")

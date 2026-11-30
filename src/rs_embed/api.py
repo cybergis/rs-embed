@@ -26,6 +26,7 @@ Flow summary
 
 from __future__ import annotations
 
+import os
 import warnings
 from dataclasses import asdict, replace
 from typing import Any
@@ -52,6 +53,9 @@ from .core.types import (
 )
 from .core.validation import (
     assert_supported as _assert_supported,
+)
+from .core.validation import (
+    reject_frame_dates as _reject_frame_dates,
 )
 from .core.validation import (
     validate_spatial_list as _validate_spatial_list,
@@ -145,6 +149,9 @@ from .tools.user_data import (
 from .tools.user_data import (
     warn_on_suspicious_value_range as _warn_on_suspicious_value_range,
 )
+
+# Warnings about the caller's input skip this package's frames.
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # -----------------------------------------------------------------------------
 # Internal helpers
@@ -500,6 +507,28 @@ def _check_user_data_for_model(
     return idx, provenance, warning
 
 
+def _warn_on_inferred_frame_dates(model_n: str, data: UserData, *, encodes_time: bool) -> None:
+    """Warn when a time-encoding model gets a series without its acquisition dates."""
+    shape = np.shape(data.data)
+    if not encodes_time or len(shape) != 4 or int(shape[0]) < 2:
+        return
+    if data.temporal is not None and data.temporal.dates is not None:
+        return
+    declared = (
+        "declares only a time window"
+        if data.temporal is not None
+        else "declares no temporal, so the package default window is used"
+    )
+    warnings.warn(
+        f"Model '{model_n}' encodes each frame's acquisition date, but this "
+        f"{int(shape[0])}-frame UserData {declared}; frame dates are derived from the "
+        "window instead (see meta['frame_dates']). Declare the real dates with "
+        "UserData(temporal=TemporalSpec.at(...)).",
+        UserWarning,
+        skip_file_prefixes=(_PACKAGE_DIR,),  # point at the caller's line
+    )
+
+
 def _prepare_user_data_inputs(
     model_n: str,
     datas: list[UserData],
@@ -510,11 +539,15 @@ def _prepare_user_data_inputs(
     arrays: list[np.ndarray] = []
     spatials: list[SpatialSpec | None] = []
     metas: list[dict[str, Any]] = []
+    encodes_time = getattr(_get_embedder_cls(model_n), "_temporal_regime", None) is not None
     for data in datas:
         data.validate()
+        _warn_on_inferred_frame_dates(model_n, data, encodes_time=encodes_time)
         spatial = _resolve_user_data_spatial(data)
         if spatial is not None:
-            _validate_specs(spatial=spatial, temporal=data.temporal, output=output)
+            _validate_specs(
+                spatial=spatial, temporal=data.temporal, output=output, allow_frame_dates=True
+            )
         elif data.temporal is not None:
             data.temporal.validate()
         idx, provenance, warning = _check_user_data_for_model(model_n, data, sensor_eff, spatial)
@@ -1051,6 +1084,7 @@ def inspect_provider_patch(
     ProviderError
         If the backend name is empty or the provider fails to initialize.
     """
+    _reject_frame_dates(temporal)
     backend_name = str(backend).strip().lower()
     if not backend_name:
         raise ProviderError("backend must be a non-empty provider name.")
@@ -1202,6 +1236,7 @@ def inspect_model_input(
     ProviderError
         If the backend name is empty or the provider fails to initialize.
     """
+    _reject_frame_dates(temporal)
     model_config = model_kwargs or None
     model_n = _normalize_model_name(model)
     backend_name = str(backend).strip().lower()

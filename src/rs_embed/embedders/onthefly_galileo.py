@@ -54,7 +54,12 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
-from ..tools.temporal import temporal_frame_midpoints
+from ..tools.temporal import (
+    TemporalRegime,
+    check_frame_timeline,
+    frame_sampling_meta,
+    resolve_frame_timeline,
+)
 from .base import EmbedderBase
 from .config import model_config_value
 from .meta import build_meta, temporal_to_range
@@ -238,11 +243,9 @@ def _month_from_iso(iso_date: str) -> int:
     return max(0, min(11, int(d.month) - 1))
 
 
-def _frame_month_sequence(temporal: TemporalSpec, *, n_frames: int) -> np.ndarray:
-    mids = temporal_frame_midpoints(temporal, max(1, int(n_frames)))
-    if not mids:
-        return np.full((max(1, int(n_frames)),), 5, dtype=np.int64)
-    return np.array([_month_from_iso(v) for v in mids], dtype=np.int64)
+def _months_from_dates(dates: tuple[str, ...]) -> np.ndarray:
+    """Galileo month index (0..11) of each frame date."""
+    return np.array([_month_from_iso(d) for d in dates], dtype=np.int64)
 
 
 def _month_override_sequence(month_value: int, *, n_frames: int) -> np.ndarray:
@@ -671,6 +674,8 @@ class GalileoEmbedder(EmbedderBase):
     # squares the ROI for the single-input case and skips it when tiling).
     _requires_square_input = True
     _fixed_input_bands = True
+    # Monthly pretraining frames (up to 12), each dated by its month.
+    _temporal_regime = TemporalRegime(anchor="mid", max_frames=_MAX_FRAMES)
     DEFAULT_MODEL_SIZE = "nano"
     DEFAULT_PATCH = 8
     DEFAULT_IMAGE_SIZE = 64
@@ -873,16 +878,25 @@ class GalileoEmbedder(EmbedderBase):
                 sensor=ss,
                 n_frames=n_frames,
             )
+            source_frames = int(raw_tchw.shape[0])
         else:
             # Preserve a provided time series' own T; repeat a single CHW to the plan.
             raw = np.asarray(input_chw)
-            coerce_frames = int(raw.shape[0]) if raw.ndim == 4 else n_frames
+            source_frames = int(raw.shape[0]) if raw.ndim == 4 else 1
             raw_tchw = _coerce_input_to_tchw(
                 input_chw,
                 expected_channels=10,
-                n_frames=coerce_frames,
+                n_frames=source_frames if raw.ndim == 4 else n_frames,
                 model_name="galileo",
             )
+
+        # Date the frames the input holds; a single frame repeated into a series
+        # keeps its one date on every copy.
+        timeline = resolve_frame_timeline(t, n_frames=source_frames, regime=self._temporal_regime)
+        timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="Galileo")
+        sampling_meta = frame_sampling_meta(timeline, sampling_meta)
+        if source_frames != int(raw_tchw.shape[0]):
+            timeline = timeline.repeated(int(raw_tchw.shape[0]))
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
@@ -897,7 +911,7 @@ class GalileoEmbedder(EmbedderBase):
                 n_frames=int(raw_tchw.shape[0]),
             )
         else:
-            months_seq = _frame_month_sequence(t, n_frames=int(raw_tchw.shape[0]))
+            months_seq = _months_from_dates(timeline.dates)
 
         encoder, lmeta, mod, dev = _load_galileo(
             model_size=model_size,
@@ -956,7 +970,12 @@ class GalileoEmbedder(EmbedderBase):
                 "include_ndvi": False,
                 "device": dev,
                 **diversity_meta,
+                # Window-sampled frames report the plan's own mode (in sampling_meta).
+                "temporal_mode": "multi" if source_frames > 1 else "single",
                 **sampling_meta,
+                **timeline.meta(),
+                **timeline_meta,
+                **({"month_override": int(month_override)} if month_override is not None else {}),
                 **lmeta,
                 **pmeta,
                 **fmeta,

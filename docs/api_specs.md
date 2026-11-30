@@ -47,7 +47,7 @@ This is a square ROI centered at a point, with size defined in meters and intern
 `TemporalSpec` describes the time range (by year or by date range).
 
 ```python
-TemporalSpec(mode: Literal["year", "range"], year: int | None, start: str | None, end: str | None)
+TemporalSpec(mode: Literal["year", "range"], year: int | None, start: str | None, end: str | None, dates: tuple[str, ...] | None = None)
 ```
 
 Recommended constructors:
@@ -55,7 +55,10 @@ Recommended constructors:
 ```python
 TemporalSpec.year(2022)
 TemporalSpec.range("2022-06-01", "2022-09-01")
+TemporalSpec.at("2022-04-03", "2022-04-13", "2022-07-22")  # one acquisition date per frame
 ```
+
+`TemporalSpec.at(...)` declares when each frame of your own imagery was acquired (see [Bring Your Own Data](user_data.md)): dates are ISO strings or `date` objects, strictly increasing, in frame order, and the window becomes `[first date, last date + 1 day)`. Time-encoding models encode these dates instead of dates inferred from the window. Provider fetches (`get_embedding`, `get_embeddings_batch`, `export_batch`) refuse it for now.
 
 !!! warning "Temporal range is a window"
     `TemporalSpec.range(start, end)` is treated as a half-open interval `[start, end)`, so `end` is excluded.

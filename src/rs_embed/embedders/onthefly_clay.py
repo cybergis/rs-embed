@@ -42,9 +42,10 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
+from ..tools.temporal import FrameTimeline, TemporalRegime, resolve_frame_timeline
 from .base import EmbedderBase
 from .config import model_config_value as _model_config_value
-from .meta import build_meta, temporal_midpoint_str, temporal_to_range
+from .meta import build_meta, temporal_to_range
 from .shared import (
     build_vit_patch_embedding,
     hf_hub_download_cache_first,
@@ -217,13 +218,14 @@ def _spatial_center_lon_lat(spatial: SpatialSpec) -> tuple[float, float]:
     raise ModelError(f"Unsupported SpatialSpec: {type(spatial)}")
 
 
-def _clay_time_vec(temporal: TemporalSpec | None) -> tuple[np.ndarray, str | None]:
-    """Time encoding from the midpoint of the (normalized) temporal window."""
-    t = temporal_to_range(temporal)
-    mid = temporal_midpoint_str(t)
-    if mid is None:
-        return np.zeros(4, dtype=np.float32), None
-    return _normalize_clay_timestamp(datetime.fromisoformat(mid)), mid
+# Clay conditions on one acquisition time per image (week of year; hour 0).
+_CLAY_REGIME = TemporalRegime(anchor="mid", max_frames=1)
+
+
+def _clay_time_vec(t: TemporalSpec) -> tuple[np.ndarray, FrameTimeline]:
+    """Time encoding of the image's date: its declared acquisition date, else the window midpoint."""
+    timeline = resolve_frame_timeline(t, n_frames=1, regime=_CLAY_REGIME)
+    return _normalize_clay_timestamp(datetime.fromisoformat(timeline.dates[0])), timeline
 
 
 # -----------------------------
@@ -529,6 +531,7 @@ class ClayEmbedder(EmbedderBase):
     # The encoder conditions on lat/lon (and GSD) metadata derived from the
     # request geometry, so a request without a spatial must be refused.
     _requires_georef = True
+    _temporal_regime = _CLAY_REGIME
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_BATCH_CPU = 4
     DEFAULT_BATCH_CUDA = 32
@@ -730,7 +733,8 @@ class ClayEmbedder(EmbedderBase):
         # -----------------
         lon, lat = _spatial_center_lon_lat(spatial)
         latlons_b4 = _normalize_clay_latlon(lat, lon)[None, :]
-        time_vec, time_mid = _clay_time_vec(t)
+        time_vec, timeline = _clay_time_vec(t)
+        time_date = timeline.dates[0]
         times_b4 = time_vec[None, :]
         # Nominal platform gsd, as in the upstream ClayMAE forward
         # (metadata[platform].gsd) and embedding tutorials.
@@ -777,9 +781,10 @@ class ClayEmbedder(EmbedderBase):
                 "input_size_hw": (int(x_bchw.shape[2]), int(x_bchw.shape[3])),
                 "metadata_conditioning": {
                     "latlon_center": (float(lat), float(lon)),
-                    "time_midpoint": time_mid,
+                    "date": time_date,
                     "gsd_m": gsd_m,
                 },
+                **timeline.meta(),
                 "token_meta": tmeta,
                 **check_meta,
                 **mmeta,
@@ -927,7 +932,8 @@ class ClayEmbedder(EmbedderBase):
         assert wavelengths_um is not None
 
         # Per-item metadata encodings (shared time window, per-item latlon)
-        time_vec, time_mid = _clay_time_vec(t)
+        time_vec, timeline = _clay_time_vec(t)
+        time_date = timeline.dates[0]
         lon_lat = [_spatial_center_lon_lat(s) for s in spatials]
         latlons_all = np.stack(
             [_normalize_clay_latlon(lat, lon) for lon, lat in lon_lat],
@@ -979,9 +985,10 @@ class ClayEmbedder(EmbedderBase):
                         ),
                         "metadata_conditioning": {
                             "latlon_center": (float(lat), float(lon)),
-                            "time_midpoint": time_mid,
+                            "date": time_date,
                             "gsd_m": gsd_m,
                         },
+                        **timeline.meta(),
                         "token_meta": tmeta,
                         "batch_infer": True,
                         "input_override": True,

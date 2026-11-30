@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from ..core.embedding import Embedding
-from ..core.specs import SensorSpec
+from ..core.specs import SensorSpec, TemporalSpec
 
 
 def utc_ts() -> str:
@@ -53,6 +53,8 @@ def jsonable(obj: Any) -> Any:
             "min": float(np.nanmin(obj)) if obj.size else None,
             "max": float(np.nanmax(obj)) if obj.size else None,
         }
+    if isinstance(obj, TemporalSpec):
+        return jsonable(temporal_identity_fields(obj))
     if is_dataclass(obj):
         return jsonable(asdict(obj))
     try:
@@ -81,6 +83,21 @@ def embedding_to_numpy(emb: Embedding) -> np.ndarray:
     except Exception as _e:
         pass
     return np.asarray(emb.data, dtype=np.float32)
+
+
+def temporal_identity_fields(temporal: TemporalSpec) -> dict[str, Any]:
+    """Identity fields of a :class:`TemporalSpec` (export fingerprints, manifests).
+
+    ``dates`` is left out when unset, so a window-only spec keeps the identity
+    it had before per-frame dates existed and persisted export fingerprints
+    stay valid.
+    """
+    obj = asdict(temporal)
+    if obj.get("dates") is None:
+        obj.pop("dates", None)
+    else:
+        obj["dates"] = list(obj["dates"])
+    return obj
 
 
 def sensor_identity_fields(sensor: SensorSpec, *, include_bands: bool = True) -> dict[str, Any]:

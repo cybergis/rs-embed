@@ -59,6 +59,9 @@ UserData.from_raster(path, *, collection, bands=None, temporal=None)  # reads pi
 !!! note "Multi-frame arrays"
     A `[T,C,H,W]` array is only meaningful for time-series models (`galileo`, `prithvi`, `olmoearth`, `anysat`, `agrifm`); single-frame models reject it.
 
+!!! tip "Declare when each frame was acquired"
+    Pass `temporal=TemporalSpec.at("2022-04-03", "2022-04-13", ...)` with one date per frame, in frame order (a `[C,H,W]` image takes one date). Models that encode acquisition time (`galileo`, `prithvi`, `olmoearth`, `anysat`, `clay`) then encode those dates; `meta["frame_dates"]` records what they used and `meta["frame_dates_source"]` is `"acquisition"`. With only a window, a multi-frame array's dates are derived from the window (`"window"`; see [Frame dates](temporal_sampling.md#frame-dates)), and a `UserWarning` says so — a stack of individual scenes is rarely evenly spaced.
+
 ---
 
 ## Functions
@@ -115,7 +118,7 @@ embs = get_embeddings_batch_from_data("olmoearth", datas, batch_size=16)
 X = np.stack([e.data for e in embs])   # [N, D] — ready for sklearn, clustering, ...
 ```
 
-Each item is matched independently and carries its own `spatial` / `temporal`, so one batch can mix locations, dates, and even band orders. Items sharing a temporal are dispatched together (models with true batching benefit); results always come back in input order.
+Each item is matched independently and carries its own `spatial` / `temporal`, so one batch can mix locations, dates, and even band orders. Items sharing a temporal (window and declared frame dates) are dispatched together (models with true batching benefit); results always come back in input order.
 
 !!! tip "Fitting your GPU with `batch_size`"
     `batch_size` caps how many items reach one model forward batch — set a small value for a small GPU. Models keep their own per-device internal default (e.g. `clay` 32 on CUDA / 4 on CPU) as a further cap, so `batch_size` lowers but does not raise a model's forward batch; to raise it, use the model's `RS_EMBED_<MODEL>_BATCH_SIZE` environment variable.

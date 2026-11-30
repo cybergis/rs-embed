@@ -255,8 +255,10 @@ class UserData:
         Raises
         ------
         SpecError
-            If the collection/bands declaration is empty or malformed, or the
-            array is not CHW/TCHW with one channel per declared band.
+            If the collection/bands declaration is empty or malformed, the
+            array is not CHW/TCHW with one channel per declared band, or
+            ``temporal`` declares per-frame dates (``TemporalSpec.at``) whose
+            count differs from the number of frames.
         """
         if not str(self.collection or "").strip():
             raise SpecError("UserData.collection must be a non-empty collection id or alias.")
@@ -279,6 +281,15 @@ class UserData:
                 raise SpecError(
                     f"UserData.data has {channels} channels but declares "
                     f"{len(self.bands)} bands; one band name per channel is required."
+                )
+        frame_dates = self.temporal.dates if self.temporal is not None else None
+        if frame_dates is not None:
+            n_frames = int(arr.shape[0]) if arr.ndim == 4 else 1
+            if len(frame_dates) != n_frames:
+                raise SpecError(
+                    f"UserData.temporal declares {len(frame_dates)} acquisition date(s) "
+                    f"but data has {n_frames} frame(s); TemporalSpec.at(...) needs one "
+                    "date per frame, in frame order."
                 )
         if self.scale_m is not None and int(self.scale_m) <= 0:
             raise SpecError("UserData.scale_m must be positive when provided.")

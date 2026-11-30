@@ -6,10 +6,11 @@ import numpy as np
 import pytest
 
 from rs_embed.core.specs import TemporalSpec
+from rs_embed.tools.temporal import resolve_frame_timeline
 
 sys.modules.setdefault("xarray", types.SimpleNamespace(DataArray=object))
 gal = importlib.import_module("rs_embed.embedders.onthefly_galileo")
-_frame_month_sequence = gal._frame_month_sequence
+_months_from_dates = gal._months_from_dates
 _galileo_forward = gal._galileo_forward
 _is_galileo_official_stats_mode = gal._is_galileo_official_stats_mode
 _month_from_iso = gal._month_from_iso
@@ -22,11 +23,13 @@ def test_galileo_month_from_iso_is_zero_based():
     assert _month_from_iso("2022-12-15") == 11
 
 
-def test_galileo_frame_month_sequence_stays_within_embedding_range():
-    months = _frame_month_sequence(
+def test_galileo_frame_months_stay_within_embedding_range():
+    timeline = resolve_frame_timeline(
         TemporalSpec.range("2022-01-01", "2023-01-01"),
         n_frames=8,
+        regime=gal.GalileoEmbedder._temporal_regime,
     )
+    months = _months_from_dates(timeline.dates)
 
     assert months.dtype == np.int64
     assert months.shape == (8,)

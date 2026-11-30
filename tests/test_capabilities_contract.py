@@ -103,6 +103,27 @@ def test_manages_own_input_prep_flag_matches_expected_models():
     assert flagged == {"gse"}
 
 
+def test_temporal_regime_declared_by_the_time_encoding_models():
+    """Models that encode acquisition time declare how pretraining dated frames.
+
+    Pinned so a new time-encoding model has to declare a regime, which also puts
+    it under the frame-date contract tests. olmoearth stamps window-derived
+    frames with the bin start, the others with the bin midpoint.
+    """
+    anchors = {
+        model_id: regime.anchor
+        for model_id in MODEL_SPECS
+        if (regime := getattr(get_embedder_cls(model_id), "_temporal_regime", None)) is not None
+    }
+    assert anchors == {
+        "anysat": "mid",
+        "clay": "mid",
+        "galileo": "mid",
+        "olmoearth": "start",
+        "prithvi": "mid",
+    }
+
+
 def test_tiled_dispatch_hook_only_overridden_by_declared_models():
     """The tiled-dispatch config hook is a deliberate, pinned registry.
 

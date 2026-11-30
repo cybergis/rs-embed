@@ -1,9 +1,12 @@
+import warnings
+
 import numpy as np
 import pytest
 
 from rs_embed.core.specs import OutputSpec, PointBuffer, TemporalSpec
 from rs_embed.embedders import onthefly_prithvi as pr
 from rs_embed.embedders.meta import temporal_to_range
+from rs_embed.tools.temporal import FrameTimeline, check_frame_timeline
 
 # ---------------------------------------------------------------------------
 # Window -> frame-count policy (clamp(window_days // stride, 1, max_frames))
@@ -39,16 +42,24 @@ def test_drop_duplicate_frames_collapses_identical():
     a = np.full((6, 8, 8), 0.1, dtype=np.float32)
     b = np.full((6, 8, 8), 0.2, dtype=np.float32)
     stack = np.stack([a, a, b], axis=0)
-    out, dates = pr._drop_duplicate_frames(stack, ["d0", "d1", "d2"])
+    dates = FrameTimeline(("2022-01-01", "2022-02-01", "2022-03-01"), "acquisition")
+    with pytest.warns(UserWarning, match=r"Prithvi dropped 1 of 3 frame\(s\).*2022-02-01"):
+        out, kept, meta = pr._drop_duplicate_frames(stack, dates)
     assert out.shape[0] == 2
-    assert dates == ["d0", "d2"]  # first occurrence's date is kept
+    # first occurrence's date is kept; the declared acquisition it replaced is reported
+    assert kept == FrameTimeline(("2022-01-01", "2022-03-01"), "acquisition")
+    assert meta == {"dropped_frame_dates": ["2022-02-01"]}
 
 
 def test_drop_duplicate_frames_all_identical_downgrades_to_one():
     a = np.full((6, 8, 8), 0.3, dtype=np.float32)
     stack = np.stack([a, a, a, a], axis=0)
-    out, dates = pr._drop_duplicate_frames(stack, ["a", "b", "c", "d"])
-    assert out.shape[0] == 1 and dates == ["a"]
+    dates = FrameTimeline(("2022-01-01", "2022-02-01", "2022-03-01", "2022-04-01"), "window")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # provider back-fill collapses silently
+        out, kept, meta = pr._drop_duplicate_frames(stack, dates)
+    assert out.shape[0] == 1 and kept.dates == ("2022-01-01",)
+    assert meta == {}
 
 
 # ---------------------------------------------------------------------------
@@ -276,17 +287,30 @@ def test_default_stride_is_28_days():
     assert pr._DEFAULT_MAX_FRAME_STRIDE_DAYS == 184
 
 
-def test_max_consecutive_gap_days():
-    assert pr._max_consecutive_gap_days([]) == 0
-    assert pr._max_consecutive_gap_days(["2022-02-15"]) == 0
-    # Mar->Aug is the largest of [Feb->Mar=28, Mar->Aug=153]
-    assert pr._max_consecutive_gap_days(["2022-02-15", "2022-03-15", "2022-08-15"]) == 153
+def _spacing_meta(dates):
+    return check_frame_timeline(
+        FrameTimeline(tuple(dates), "window"), pr._resolved_regime(), model="Prithvi"
+    )
+
+
+def test_prithvi_regime_matches_pretraining():
+    regime = pr.PrithviEOV2S2_6B_Embedder._temporal_regime
+    assert (regime.anchor, regime.max_frames, regime.max_gap_days) == ("mid", 4, 184)
+
+
+def test_configured_fetch_cap_does_not_move_the_pretraining_frame_cap(monkeypatch):
+    monkeypatch.setenv("RS_EMBED_PRITHVI_MAX_FRAMES", "8")
+    monkeypatch.setenv("RS_EMBED_PRITHVI_MAX_STRIDE_DAYS", "90")
+    regime = pr._resolved_regime()
+    assert (regime.max_frames, regime.max_gap_days) == (4, 90)
+    six = FrameTimeline(tuple(f"2022-0{m}-01" for m in range(1, 7)), "acquisition")
+    with pytest.warns(UserWarning, match="saw at most 4 frames"):
+        meta = check_frame_timeline(six, regime, model="Prithvi")
+    assert meta["frame_count_out_of_range"] is True
 
 
 def test_temporal_spacing_meta_in_range_no_warning(recwarn):
-    meta = pr._temporal_spacing_meta(
-        ["2022-02-15", "2022-05-15", "2022-08-15"], max_stride_days=184
-    )
+    meta = _spacing_meta(["2022-02-15", "2022-05-15", "2022-08-15"])
     assert meta["max_frame_gap_days"] == 92  # max(Feb15->May15=89, May15->Aug15=92)
     assert "temporal_spacing_out_of_range" not in meta
     assert len(recwarn) == 0
@@ -297,9 +321,7 @@ def test_temporal_spacing_meta_out_of_range_warns():
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        meta = pr._temporal_spacing_meta(
-            ["2020-01-01", "2020-10-01", "2021-07-01"], max_stride_days=184
-        )
+        meta = _spacing_meta(["2020-01-01", "2020-10-01", "2021-07-01"])
     assert meta["temporal_spacing_out_of_range"] is True
     assert meta["max_frame_gap_days"] > 184
     assert len(w) == 1 and issubclass(w[0].category, UserWarning)

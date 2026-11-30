@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import warnings
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -47,9 +48,18 @@ from ..tools.shape import (
     roi_token_box,
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
+from ..tools.temporal import (
+    FrameTimeline,
+    TemporalRegime,
+    check_frame_timeline,
+    dropped_frames_meta,
+    fixed_or_equal_bins,
+    frame_sampling_meta,
+    resolve_frame_timeline,
+)
 from .base import EmbedderBase
 from .config import model_config_value, resolve_config_positive_int
-from .meta import build_meta, temporal_midpoint_str, temporal_to_range
+from .meta import build_meta, temporal_to_range
 from .shared import grid_to_dataarray
 
 # ---------------------------------------------------------------------------
@@ -134,6 +144,8 @@ _DEFAULT_TEMPORAL_MODE = "auto"
 # calendar months), at most 12 frames per sample (YEAR regime).
 _FRAME_STRIDE_DAYS = 30
 _MAX_FRAMES = 12
+# Pretraining frames are 30-day composites (up to 12) stamped with the bin start date.
+_OLMOEARTH_REGIME = TemporalRegime(anchor="start", max_frames=_MAX_FRAMES)
 
 
 # ---------------------------------------------------------------------------
@@ -263,8 +275,6 @@ def _temporal_bins(t: TemporalSpec) -> tuple[tuple[tuple[str, str], ...], bool]:
     whole window is covered (``stretched=True``); see
     :func:`rs_embed.tools.temporal.fixed_or_equal_bins`.
     """
-    from ..tools.temporal import fixed_or_equal_bins  # noqa: PLC0415
-
     return fixed_or_equal_bins(
         str(t.start), str(t.end), stride_days=_FRAME_STRIDE_DAYS, max_bins=_MAX_FRAMES
     )
@@ -323,7 +333,9 @@ def _multi_meta_extra(
     """Per-item multi-frame meta: sampling info, bin count, and any dropped bins."""
     if mode != "multi":
         return {}
-    extra: dict[str, Any] = {**sampling_meta, "n_bins": n_bins}
+    extra: dict[str, Any] = {**sampling_meta}
+    if n_bins:
+        extra["n_bins"] = n_bins
     if dropped:
         extra["dropped_bins"] = [list(b) for b in dropped]
     return extra
@@ -479,24 +491,24 @@ def _date_to_timestamp(date_str: str | None) -> tuple[int, int, int]:
 def _prepare_frames(
     x_tchw: np.ndarray,
     *,
-    bins: tuple[tuple[str, str], ...],
+    timeline: FrameTimeline,
     modality: str,
     image_size: int,
     patch_size: int,
     shape_adjust: str = _DEFAULT_SHAPE_ADJUST,
-) -> tuple[np.ndarray, list[tuple[int, int, int]], list[tuple[str, str]], dict[str, Any]]:
-    """Prepare a binned [T,C,H,W] stack: drop empty frames, normalize, square, resize.
+) -> tuple[np.ndarray, FrameTimeline, list[int], dict[str, Any]]:
+    """Prepare a [T,C,H,W] stack: drop empty frames, normalize, square, resize.
 
     Empty bins arrive as all-NaN sentinel frames (see the binned fetch
     helpers); they are dropped here — under ``fast_pass=True`` the encoder
     ignores attention masks, so excluding empty frames is the only way to keep
-    them out of the forward pass. Timestamps (frame-start dates, mirroring the
-    official pipeline) are kept aligned with the surviving frames.
+    them out of the forward pass. The frame dates (*timeline*) are kept
+    aligned with the surviving frames.
 
-    Returns ``(stack, timestamps, dropped, shape_prep)`` where ``dropped`` lists
-    the ``(start, end)`` ranges of the bins that had no imagery (callers surface
-    it via ``meta['dropped_bins']`` and a ``UserWarning``), and ``shape_prep`` is
-    the square-prep metadata (shared by all frames, which have identical H/W).
+    Returns ``(stack, timeline, dropped, shape_prep)`` where ``dropped`` lists
+    the indices of the frames that had no imagery (see :func:`_prepare_input`
+    for how they are reported), and ``shape_prep`` is the square-prep metadata
+    (shared by all frames, which have identical H/W).
     """
     n_bands = _modality_n_bands(modality)
     if x_tchw.ndim != 4 or x_tchw.shape[1] != n_bands:
@@ -504,20 +516,18 @@ def _prepare_frames(
             f"OlmoEarth ({modality}) multi-frame input must be [T,{n_bands},H,W], "
             f"got {getattr(x_tchw, 'shape', None)}."
         )
-    if x_tchw.shape[0] != len(bins):
-        raise ModelError(
-            f"Multi-frame input has T={x_tchw.shape[0]} frames but the temporal range "
-            f"yields {len(bins)} 30-day bins; frames must align with the binning."
-        )
+    n = int(x_tchw.shape[0])
+    if len(timeline.dates) != n:
+        raise ModelError(f"{len(timeline.dates)} frame dates for T={n} frames.")
 
     frames: list[np.ndarray] = []
-    timestamps: list[tuple[int, int, int]] = []
-    dropped: list[tuple[str, str]] = []
+    kept: list[int] = []
+    dropped: list[int] = []
     shape_meta: dict[str, Any] = {}
-    for i, (start, end) in enumerate(bins):
+    for i in range(n):
         frame = x_tchw[i]
         if np.isnan(frame).all():
-            dropped.append((start, end))
+            dropped.append(i)
             continue  # empty bin sentinel
         prepped, shape_meta = _prepare_chw(
             np.nan_to_num(frame, nan=0.0).astype(np.float32),
@@ -527,10 +537,98 @@ def _prepare_frames(
             shape_adjust=shape_adjust,
         )
         frames.append(prepped)
-        timestamps.append(_date_to_timestamp(start))
+        kept.append(i)
     if not frames:
         raise ModelError("All frames in the multi-frame OlmoEarth input are empty.")
-    return np.stack(frames, axis=0), timestamps, dropped, shape_meta
+    return np.stack(frames, axis=0), timeline.take(kept), dropped, shape_meta
+
+
+@dataclass(frozen=True)
+class _PreparedInput:
+    """One model input ready for the encoder, with its frame dates."""
+
+    frames: np.ndarray  # (T, C, H, W)
+    timeline: FrameTimeline
+    mode: str  # "single" (CHW) or "multi" (TCHW), decided by the array shape
+    n_bins: int  # the window's 30-day bins when the frames are those bins, else 0
+    dropped: list[tuple[str, str]]  # empty bins (frames that are the window's bins)
+    dropped_dates: list[str]  # dates of empty frames that are not bins (e.g. user scenes)
+    sampling_meta: dict[str, Any]  # how the frames were chosen (frame_sampling_meta)
+    shape_meta: dict[str, Any]
+
+    @property
+    def timestamps(self) -> list[tuple[int, int, int]]:
+        return [_date_to_timestamp(d) for d in self.timeline.dates]
+
+    @property
+    def date_str(self) -> str | None:
+        """Date of a single-frame input; ``None`` for a series (see ``frame_dates``)."""
+        return self.timeline.dates[0] if self.mode == "single" else None
+
+    def report_dropped_frames(self) -> dict[str, Any]:
+        """Warn about empty frames that are not bins; return ``dropped_frame_dates`` meta."""
+        return dropped_frames_meta(
+            "OlmoEarth",
+            self.dropped_dates,
+            n_frames=len(self.timeline.dates) + len(self.dropped_dates),
+            reason="no valid pixels",
+        )
+
+
+def _prepare_input(
+    x_raw: np.ndarray,
+    t: TemporalSpec,
+    *,
+    bins: tuple[tuple[str, str], ...],
+    stretched: bool,
+    modality: str,
+    image_size: int,
+    patch_size: int,
+    shape_adjust: str,
+) -> _PreparedInput:
+    """Prepare a CHW (single composite) or TCHW (series) input and date its frames.
+
+    The frame layout is decided by the array shape so that arrays survive
+    array-only transport (prefetch pipelines, user-provided input_chw).
+    """
+    if x_raw.ndim == 4:
+        n_in = int(x_raw.shape[0])
+        timeline = resolve_frame_timeline(t, n_frames=n_in, regime=_OLMOEARTH_REGIME, bins=bins)
+        frames_are_bins = timeline.source == "window" and len(bins) == n_in
+        sampling_meta = frame_sampling_meta(
+            timeline, _temporal_sampling_meta(bins, stretched) if frames_are_bins else {}
+        )
+        frames, kept_timeline, dropped_idx, shape_meta = _prepare_frames(
+            x_raw.astype(np.float32),
+            timeline=timeline,
+            modality=modality,
+            image_size=image_size,
+            patch_size=patch_size,
+            shape_adjust=shape_adjust,
+        )
+        # An empty bin means no scene passed the cloud filter; an empty frame of
+        # any other series is just a frame without valid pixels.
+        dropped = [tuple(bins[i]) for i in dropped_idx] if frames_are_bins else []
+        dropped_dates = [] if frames_are_bins else [timeline.dates[i] for i in dropped_idx]
+        return _PreparedInput(
+            frames,
+            kept_timeline,
+            "multi",
+            len(bins) if frames_are_bins else 0,
+            dropped,
+            dropped_dates,
+            sampling_meta,
+            shape_meta,
+        )
+    timeline = resolve_frame_timeline(t, n_frames=1, regime=_OLMOEARTH_REGIME)
+    x_prep, shape_meta = _prepare_chw(
+        x_raw.astype(np.float32),
+        image_size=image_size,
+        patch_size=patch_size,
+        modality=modality,
+        shape_adjust=shape_adjust,
+    )
+    return _PreparedInput(x_prep[np.newaxis], timeline, "single", 0, [], [], {}, shape_meta)
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +831,7 @@ class OlmoEarthEmbedder(EmbedderBase):
     # squares the ROI for the single-input case and skips it when tiling).
     _requires_square_input = True
     _fixed_input_bands = True
+    _temporal_regime = _OLMOEARTH_REGIME
     DEFAULT_VARIANT = _DEFAULT_VARIANT
     DEFAULT_IMAGE_SIZE = _DEFAULT_IMAGE_SIZE
     DEFAULT_PATCH_SIZE = _DEFAULT_PATCH_SIZE
@@ -1072,56 +1171,47 @@ class OlmoEarthEmbedder(EmbedderBase):
             # Prefetched square (API input-prep path): crop back to the ROI it covers.
             geo_roi = prefetch_roi
 
-        # Frame layout is decided by the array shape so that arrays survive
-        # array-only transport (prefetch pipelines, user-provided input_chw).
-        date_str = temporal_midpoint_str(t)
-        sampling_meta: dict[str, Any] = {}
-        dropped_bins: list[tuple[str, str]] = []
-        n_bins = 0
-        if x_raw.ndim == 4:
-            bins, stretched = _temporal_bins(t)
-            n_bins = len(bins)
-            sampling_meta = _temporal_sampling_meta(bins, stretched)
-            x_t, timestamps, dropped_bins, shape_meta = _prepare_frames(
-                x_raw,
-                bins=bins,
-                modality=modality,
-                image_size=image_size,
-                patch_size=patch_size,
-                shape_adjust=shape_adjust,
-            )
-        else:
-            x_prep, shape_meta = _prepare_chw(
-                x_raw,
-                image_size=image_size,
-                patch_size=patch_size,
-                modality=modality,
-                shape_adjust=shape_adjust,
-            )
-            x_t = x_prep[np.newaxis]
-            timestamps = [_date_to_timestamp(date_str)]
+        bins, stretched = _temporal_bins(t)
+        item = _prepare_input(
+            x_raw,
+            t,
+            bins=bins,
+            stretched=stretched,
+            modality=modality,
+            image_size=image_size,
+            patch_size=patch_size,
+            shape_adjust=shape_adjust,
+        )
+        x_t = item.frames
+        timestamps = item.timestamps
+        timeline_meta = {
+            **check_frame_timeline(item.timeline, _OLMOEARTH_REGIME, model="OlmoEarth"),
+            **item.report_dropped_frames(),
+        }
 
         # Fetch-square ROI (if the fetch enlarged a rectangle) overrides the
         # residual pad window as the effective crop target.
-        shape_meta = _merge_geo_roi(shape_meta, geo_roi)
+        shape_meta = _merge_geo_roi(item.shape_meta, geo_roi)
 
         sample = _build_sample(x_t, timestamps=timestamps, modality=modality)
         tokens_and_masks = _encoder_forward(model, sample, patch_size=patch_size, device=dev)
 
         # Report the mode actually used (decided by the array shape above), which
         # can differ from the configured one when input_chw overrides the fetch.
-        effective_mode = "multi" if x_raw.ndim == 4 else "single"
-        extra: dict[str, Any] = {"temporal_mode": effective_mode, "n_frames": len(timestamps)}
+        effective_mode = item.mode
+        extra: dict[str, Any] = {
+            "temporal_mode": effective_mode,
+            "n_frames": len(timestamps),
+            **item.timeline.meta(),
+            **timeline_meta,
+        }
         extra.update(shape_meta)  # {"shape_prep": {...}}
         if effective_mode != temporal_mode:
             extra["requested_temporal_mode"] = temporal_mode
         if effective_mode == "multi":
-            extra.update(sampling_meta)
-            extra["n_bins"] = n_bins
-            if dropped_bins:
-                extra["dropped_bins"] = [list(b) for b in dropped_bins]
-            _warn_stretched_sampling(sampling_meta)
-            _warn_dropped_bins(dropped_bins, n_bins=n_bins, n_frames=len(timestamps))
+            extra.update(_multi_meta_extra("multi", item.sampling_meta, item.n_bins, item.dropped))
+            _warn_stretched_sampling(item.sampling_meta)
+            _warn_dropped_bins(item.dropped, n_bins=item.n_bins, n_frames=len(timestamps))
         if fetch_meta_local:
             extra["s1_fetch" if modality == "s1" else "fetch"] = fetch_meta_local
         meta = _build_embedding_meta(
@@ -1135,7 +1225,7 @@ class OlmoEarthEmbedder(EmbedderBase):
             temporal=t,
             image_size=int(x_t.shape[-1]),
             patch_size=patch_size,
-            date_str=date_str,
+            date_str=item.date_str,
             modality=modality,
             extra=extra,
         )
@@ -1261,59 +1351,46 @@ class OlmoEarthEmbedder(EmbedderBase):
         model, wmeta, dev = _load_olmoearth(variant, device=device)
         infer_bs = self._resolve_infer_batch(dev)
 
-        date_str = temporal_midpoint_str(t)
-
-        # Prepare all inputs (normalize + resize) and group by shape.
-        # Frame layout is decided per item by array shape: CHW → single frame,
-        # TCHW → 30-day binned frames (empty bins arrive as all-NaN sentinels
-        # and are dropped, so prepared T may vary per item).
+        # Prepare all inputs (normalize + resize) and group by shape. Frame layout
+        # is decided per item by array shape: CHW → single frame, TCHW → a series
+        # (empty bins arrive as all-NaN sentinels and are dropped, so prepared T
+        # may vary per item).
         n_bands = _modality_n_bands(modality)
-        bins: tuple[tuple[str, str], ...] | None = None
-        sampling_meta: dict[str, Any] = {}  # shared by all multi items (same window)
-        prepared: list[np.ndarray] = []  # each (T_i, C, H, W)
-        item_timestamps: list[list[tuple[int, int, int]]] = []
-        item_modes: list[str] = []  # effective temporal mode per item (by array shape)
-        item_dropped: list[list[tuple[str, str]]] = []  # dropped bins per item
-        item_shape_meta: list[dict[str, Any]] = []  # square-prep meta per item
-        n_bins = 0  # number of 30-day bins from the window (shared by multi items)
+        bins, stretched = _temporal_bins(t)
+        items: list[_PreparedInput] = []
         for i, x_raw in enumerate(input_chws):
-            if x_raw.ndim == 3 and x_raw.shape[0] == n_bands:
-                prep, sm = _prepare_chw(
-                    x_raw.astype(np.float32),
-                    image_size=image_size,
-                    patch_size=patch_size,
-                    modality=modality,
-                    shape_adjust=shape_adjust,
-                )
-                prepared.append(prep[np.newaxis])
-                item_timestamps.append([_date_to_timestamp(date_str)])
-                item_modes.append("single")
-                item_dropped.append([])
-                item_shape_meta.append(sm)
-            elif x_raw.ndim == 4 and x_raw.shape[1] == n_bands:
-                if bins is None:
-                    bins, stretched = _temporal_bins(t)
-                    n_bins = len(bins)
-                    sampling_meta = _temporal_sampling_meta(bins, stretched)
-                    _warn_stretched_sampling(sampling_meta)  # once per batch
-                x_t, ts, dropped, sm = _prepare_frames(
-                    x_raw.astype(np.float32),
-                    bins=bins,
-                    modality=modality,
-                    image_size=image_size,
-                    patch_size=patch_size,
-                    shape_adjust=shape_adjust,
-                )
-                prepared.append(x_t)
-                item_timestamps.append(ts)
-                item_modes.append("multi")
-                item_dropped.append(dropped)
-                item_shape_meta.append(sm)
-            else:
+            ok_3d = x_raw.ndim == 3 and x_raw.shape[0] == n_bands
+            ok_4d = x_raw.ndim == 4 and x_raw.shape[1] == n_bands
+            if not (ok_3d or ok_4d):
                 raise ModelError(
                     f"input_chw at index {i} must be CHW (or TCHW) with {n_bands} bands "
                     f"({modality}), got {getattr(x_raw, 'shape', None)}."
                 )
+            items.append(
+                _prepare_input(
+                    x_raw,
+                    t,
+                    bins=bins,
+                    stretched=stretched,
+                    modality=modality,
+                    image_size=image_size,
+                    patch_size=patch_size,
+                    shape_adjust=shape_adjust,
+                )
+            )
+        prepared = [it.frames for it in items]
+        item_timestamps = [it.timestamps for it in items]
+        item_shape_meta = [it.shape_meta for it in items]
+        item_timeline_meta = [
+            {
+                **check_frame_timeline(it.timeline, _OLMOEARTH_REGIME, model="OlmoEarth"),
+                **it.report_dropped_frames(),
+            }
+            for it in items
+        ]
+        binned = next((it.sampling_meta for it in items if it.sampling_meta), None)
+        if binned is not None:
+            _warn_stretched_sampling(binned)  # once per batch
 
         # Fetch-square ROIs (from the batch fetch path) override the residual pad
         # window per item; absent (user-supplied input_chws) leaves pad windows.
@@ -1321,12 +1398,15 @@ class OlmoEarthEmbedder(EmbedderBase):
             for i in range(len(item_shape_meta)):
                 item_shape_meta[i] = _merge_geo_roi(item_shape_meta[i], _roi_windows_geo[i])
 
-        affected = [d for d in item_dropped if d]
-        if affected and len({tuple(d) for d in affected}) == 1:
+        affected = [it for it in items if it.dropped]
+        if affected and len({tuple(it.dropped) for it in affected}) == 1:
             # All affected inputs dropped the same bins — the common case when one
             # ROI is tiled into many sub-inputs. Report at the bin level so the
             # message doesn't leak tile/item counts.
-            _warn_dropped_bins(affected[0], n_bins=n_bins, n_frames=n_bins - len(affected[0]))
+            first = affected[0]
+            _warn_dropped_bins(
+                first.dropped, n_bins=first.n_bins, n_frames=first.n_bins - len(first.dropped)
+            )
         elif affected:
             # Genuinely different inputs (a multi-ROI batch) dropped different bins.
             warnings.warn(
@@ -1408,15 +1488,20 @@ class OlmoEarthEmbedder(EmbedderBase):
                             temporal=t,
                             image_size=int(prepared[i].shape[-1]),
                             patch_size=patch_size,
-                            date_str=date_str,
+                            date_str=items[i].date_str,
                             modality=modality,
                             extra={
                                 "batch_infer": True,
-                                "temporal_mode": item_modes[i],
+                                "temporal_mode": items[i].mode,
                                 "n_frames": len(item_timestamps[i]),
+                                **items[i].timeline.meta(),
+                                **item_timeline_meta[i],
                                 **item_shape_meta[i],
                                 **_multi_meta_extra(
-                                    item_modes[i], sampling_meta, n_bins, item_dropped[i]
+                                    items[i].mode,
+                                    items[i].sampling_meta,
+                                    items[i].n_bins,
+                                    items[i].dropped,
                                 ),
                             },
                         )
@@ -1447,15 +1532,20 @@ class OlmoEarthEmbedder(EmbedderBase):
                             temporal=t,
                             image_size=int(prepared[i].shape[-1]),
                             patch_size=patch_size,
-                            date_str=date_str,
+                            date_str=items[i].date_str,
                             modality=modality,
                             extra={
                                 "batch_infer": True,
-                                "temporal_mode": item_modes[i],
+                                "temporal_mode": items[i].mode,
                                 "n_frames": len(item_timestamps[i]),
+                                **items[i].timeline.meta(),
+                                **item_timeline_meta[i],
                                 **item_shape_meta[i],
                                 **_multi_meta_extra(
-                                    item_modes[i], sampling_meta, n_bins, item_dropped[i]
+                                    items[i].mode,
+                                    items[i].sampling_meta,
+                                    items[i].n_bins,
+                                    items[i].dropped,
                                 ),
                             },
                         )

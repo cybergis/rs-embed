@@ -47,6 +47,32 @@ def test_validate_accepts_chw_and_tchw():
     _user_data(["B2", "B3"], tchw=True).validate()
 
 
+def test_validate_requires_one_frame_date_per_frame():
+    from rs_embed.core.specs import TemporalSpec
+
+    two = TemporalSpec.at("2022-04-03", "2022-04-13")
+    UserData(
+        data=np.zeros((2, 2, 4, 4), dtype=np.float32),
+        collection=S2,
+        bands=("B2", "B3"),
+        temporal=two,
+    ).validate()
+    with pytest.raises(SpecError, match="2 acquisition date"):
+        UserData(
+            data=np.zeros((3, 2, 4, 4), dtype=np.float32),
+            collection=S2,
+            bands=("B2", "B3"),
+            temporal=two,
+        ).validate()
+    with pytest.raises(SpecError, match="1 frame"):
+        UserData(
+            data=np.zeros((2, 4, 4), dtype=np.float32),
+            collection=S2,
+            bands=("B2", "B3"),
+            temporal=two,
+        ).validate()
+
+
 def test_validate_rejects_channel_band_mismatch():
     bad = UserData(
         data=np.zeros((3, 4, 4), dtype=np.float32),

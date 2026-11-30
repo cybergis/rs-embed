@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Any, Literal
 
-from ..core.errors import SpecError
+from ..core.errors import ModelError, SpecError
 from ..core.specs import TemporalSpec
 
 
@@ -129,3 +133,205 @@ def midpoint_date(start: str, end: str) -> str:
 def temporal_frame_midpoints(temporal: TemporalSpec, n_frames: int) -> tuple[str, ...]:
     bins = split_temporal_range(temporal, n_frames)
     return tuple(midpoint_date(a, b) for a, b in bins)
+
+
+# ---------------------------------------------------------------------------
+# Per-frame dates of time-encoding models
+# ---------------------------------------------------------------------------
+
+FrameDateSource = Literal["acquisition", "window"]
+
+
+@dataclass(frozen=True)
+class TemporalRegime:
+    """How a model's pretraining dated its frames.
+
+    Declared on time-encoding embedders as ``EmbedderBase._temporal_regime``;
+    :func:`resolve_frame_timeline` and :func:`check_frame_timeline` read it.
+
+    Attributes
+    ----------
+    anchor : {"mid", "start"}
+        Which date of a frame's time bin represents the frame when dates are
+        derived from a window (pretraining composites dated by bin midpoint or
+        bin start).
+    max_frames : int or None
+        Most frames seen in pretraining; more declared acquisitions warn.
+    max_gap_days : int or None
+        Largest gap between consecutive frames seen in pretraining; wider
+        spacing warns.
+    """
+
+    anchor: Literal["mid", "start"] = "mid"
+    max_frames: int | None = None
+    max_gap_days: int | None = None
+
+
+@dataclass(frozen=True)
+class FrameTimeline:
+    """The date of each frame a time-encoding model receives, in frame order.
+
+    Built only by :func:`resolve_frame_timeline`; models turn ``dates`` into
+    their own time encoding and never derive dates themselves.
+
+    Attributes
+    ----------
+    dates : tuple[str, ...]
+        One ISO date per frame.
+    source : {"acquisition", "window"}
+        ``"acquisition"``: declared with ``TemporalSpec.at``. ``"window"``:
+        derived from the temporal window (frame bins or the window midpoint).
+    """
+
+    dates: tuple[str, ...]
+    source: FrameDateSource
+
+    def take(self, indices: Sequence[int]) -> FrameTimeline:
+        """Timeline of the frames kept at *indices* (frames dropped together with their dates)."""
+        return FrameTimeline(tuple(self.dates[int(i)] for i in indices), self.source)
+
+    def repeated(self, n_frames: int) -> FrameTimeline:
+        """Timeline of a single frame duplicated into an *n_frames* series."""
+        if len(self.dates) != 1:
+            raise ModelError(
+                f"Only a single-frame timeline can be repeated, got {len(self.dates)} frames."
+            )
+        return FrameTimeline(self.dates * max(1, int(n_frames)), self.source)
+
+    def meta(self) -> dict[str, Any]:
+        """JSON-friendly embedding meta: ``frame_dates`` and ``frame_dates_source``."""
+        return {"frame_dates": list(self.dates), "frame_dates_source": self.source}
+
+
+def _bin_date(start: str, end: str, anchor: str) -> str:
+    return str(start) if anchor == "start" else midpoint_date(start, end)
+
+
+def resolve_frame_timeline(
+    temporal: TemporalSpec,
+    *,
+    n_frames: int,
+    regime: TemporalRegime,
+    bins: Sequence[tuple[str, str]] | None = None,
+) -> FrameTimeline:
+    """Date each of *n_frames* frames, the single source of per-frame dates.
+
+    Rules, in order:
+
+    1. ``temporal.dates`` (``TemporalSpec.at``) are the acquisition dates and
+       must count exactly *n_frames*.
+    2. *bins* (the time bins the frames were fetched with) are used when they
+       count exactly *n_frames*, each dated by ``regime.anchor`` -- also for a
+       single bin.
+    3. A single frame is a composite of the whole window, dated at its midpoint.
+    4. Otherwise the window is split into *n_frames* equal bins, dated by
+       ``regime.anchor``; a window too short to split that far repeats its
+       last date.
+    """
+    n = int(n_frames)
+    if n < 1:
+        raise ModelError(f"n_frames must be >= 1, got {n_frames}.")
+    if temporal.dates is not None:
+        if len(temporal.dates) != n:
+            raise ModelError(
+                f"TemporalSpec.at declares {len(temporal.dates)} acquisition date(s) but "
+                f"the model received {n} frame(s); give one date per frame."
+            )
+        return FrameTimeline(tuple(temporal.dates), "acquisition")
+    start, end = temporal_to_start_end(temporal)
+    if bins is not None and len(bins) == n:
+        return FrameTimeline(tuple(_bin_date(a, b, regime.anchor) for a, b in bins), "window")
+    if n == 1:
+        return FrameTimeline((midpoint_date(start, end),), "window")
+    dates = [_bin_date(a, b, regime.anchor) for a, b in split_date_range(start, end, n)]
+    dates += [dates[-1]] * (n - len(dates))
+    return FrameTimeline(tuple(dates), "window")
+
+
+def max_frame_gap_days(dates: Sequence[str]) -> int:
+    """Largest gap in days between consecutive frame dates; 0 for fewer than 2 frames."""
+    if len(dates) < 2:
+        return 0
+    ds = sorted(date.fromisoformat(str(d)) for d in dates)
+    return max((b - a).days for a, b in zip(ds, ds[1:], strict=False))
+
+
+def check_frame_timeline(
+    timeline: FrameTimeline,
+    regime: TemporalRegime,
+    *,
+    model: str,
+    label: str = "",
+) -> dict[str, Any]:
+    """Compare a timeline with the model's pretraining regime; warn and return meta.
+
+    Reports, never refuses: frame spacing beyond ``regime.max_gap_days``
+    (``max_frame_gap_days`` / ``temporal_spacing_out_of_range``) and more
+    declared acquisitions than ``regime.max_frames``
+    (``frame_count_out_of_range``). Window-derived frame counts are already
+    bounded by each model's sampling policy, so only declared dates are
+    counted.
+    """
+    where = f" for {label}" if label else ""
+    meta: dict[str, Any] = {}
+    if regime.max_gap_days is not None:
+        gap = max_frame_gap_days(timeline.dates)
+        meta["max_frame_gap_days"] = int(gap)
+        if gap > int(regime.max_gap_days):
+            meta["temporal_spacing_out_of_range"] = True
+            advice = (
+                "Choose acquisitions closer together"
+                if timeline.source == "acquisition"
+                else "Shorten the temporal window"
+            )
+            warnings.warn(
+                f"{model} frame spacing {gap}d exceeds the ~{int(regime.max_gap_days)}d "
+                f"maximum interval seen in pretraining{where}; embeddings may be "
+                f"extrapolated. {advice} to bring frame spacing back into range.",
+                UserWarning,
+                stacklevel=2,
+            )
+    n = len(timeline.dates)
+    if timeline.source == "acquisition" and regime.max_frames is not None:
+        if n > int(regime.max_frames):
+            meta["frame_count_out_of_range"] = True
+            warnings.warn(
+                f"{model} received {n} acquisition dates but saw at most "
+                f"{int(regime.max_frames)} frames in pretraining{where}; embeddings may "
+                "be extrapolated.",
+                UserWarning,
+                stacklevel=2,
+            )
+    return meta
+
+
+def frame_sampling_meta(timeline: FrameTimeline, window_plan: dict[str, Any]) -> dict[str, Any]:
+    """Meta on how the frames were chosen.
+
+    *window_plan* is the model's sampling meta for frames taken from the
+    window. Declared acquisitions (``TemporalSpec.at``) were not sampled from
+    the window, so they replace that plan with ``temporal_sampling='acquisition'``.
+    """
+    if timeline.source == "acquisition":
+        return {"temporal_sampling": "acquisition"}
+    return dict(window_plan)
+
+
+def dropped_frames_meta(
+    model: str, dropped_dates: Sequence[str], *, n_frames: int, reason: str
+) -> dict[str, Any]:
+    """Warn that frames were left out of the encoded series; return their dates as meta.
+
+    *n_frames* is the series length before dropping, *reason* why the frames
+    were dropped. Returns ``{"dropped_frame_dates": [...]}``, or ``{}`` when
+    nothing was dropped.
+    """
+    if not dropped_dates:
+        return {}
+    warnings.warn(
+        f"{model} dropped {len(dropped_dates)} of {int(n_frames)} frame(s) ({reason}): "
+        f"{', '.join(dropped_dates)}. Those dates are not encoded.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return {"dropped_frame_dates": list(dropped_dates)}

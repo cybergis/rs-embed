@@ -108,6 +108,97 @@ def test_temporal_spec_range():
     assert ts.end == "2022-06-01"
 
 
+def test_temporal_spec_range_has_no_year_value():
+    """The ``year`` constructor must not leak in as the field's default value."""
+    ts = TemporalSpec.range("2022-01-01", "2022-06-01")
+    assert ts.year is None
+    assert TemporalSpec(mode="range", start="2022-01-01", end="2022-06-01").year is None
+    assert TemporalSpec.year(2024) == TemporalSpec(mode="year", year=2024)
+
+
+def test_temporal_spec_at_builds_a_range_around_the_frame_dates():
+    ts = TemporalSpec.at("2022-04-03", "2022-04-13", "2022-09-30")
+    ts.validate()
+    assert ts.mode == "range"
+    assert (ts.start, ts.end) == ("2022-04-03", "2022-10-01")  # end-exclusive
+    assert ts.dates == ("2022-04-03", "2022-04-13", "2022-09-30")
+
+
+def test_temporal_spec_at_accepts_a_list_and_date_objects():
+    from datetime import date, datetime
+
+    ts = TemporalSpec.at([date(2022, 4, 3), datetime(2022, 4, 13, 10, 30), "2022-05-01T00:00:00"])
+    assert ts.dates == ("2022-04-03", "2022-04-13", "2022-05-01")
+    assert TemporalSpec.at("2022-04-03").dates == ("2022-04-03",)
+
+
+@pytest.mark.parametrize(
+    "dates, match",
+    [
+        ((), "at least one date"),
+        (("2022-04-13", "2022-04-03"), "strictly increase"),
+        (("2022-04-03", "2022-04-03"), "strictly increase"),
+        (("2022/04/03",), "ISO dates"),
+    ],
+)
+def test_temporal_spec_at_rejects_bad_dates(dates, match):
+    with pytest.raises(SpecError, match=match):
+        TemporalSpec.at(*dates)
+
+
+def test_temporal_spec_dates_must_lie_inside_the_window():
+    ts = TemporalSpec(mode="range", start="2022-01-01", end="2022-02-01", dates=("2022-02-01",))
+    with pytest.raises(SpecError, match=r"inside \[start, end\)"):
+        ts.validate()
+
+
+def test_temporal_spec_dates_require_range_mode():
+    ts = TemporalSpec(mode="year", year=2022, dates=("2022-03-01",))
+    with pytest.raises(SpecError, match="mode='range'"):
+        ts.validate()
+
+
+def test_temporal_spec_dates_list_is_stored_as_a_hashable_tuple():
+    ts = TemporalSpec(mode="range", start="2022-01-01", end="2022-02-01", dates=["2022-01-05"])
+    assert ts.dates == ("2022-01-05",)
+    assert {ts: 1}[TemporalSpec(**{**ts.__dict__, "dates": ["2022-01-05"]})] == 1
+    # same window, with vs without frame dates -> different specs
+    assert TemporalSpec.at("2022-01-05", "2022-01-20") != TemporalSpec.range(
+        "2022-01-05", "2022-01-21"
+    )
+
+
+def test_temporal_spec_constructor_normalizes_dates_like_at():
+    from datetime import date, datetime
+
+    ts = TemporalSpec(
+        mode="range",
+        start="2022-01-01",
+        end="2022-02-01",
+        dates=(date(2022, 1, 5), datetime(2022, 1, 9, 10, 30), "2022-01-12T08:00:00"),
+    )
+    assert ts.dates == ("2022-01-05", "2022-01-09", "2022-01-12")
+    assert ts == TemporalSpec(
+        mode="range",
+        start="2022-01-01",
+        end="2022-02-01",
+        dates=("2022-01-05", "2022-01-09", "2022-01-12"),
+    )
+
+
+@pytest.mark.parametrize(
+    "dates, match",
+    [
+        ("2022-01-05", "sequence of dates"),
+        (5, "sequence of dates"),
+        (("2022/01/05",), "ISO dates"),
+    ],
+)
+def test_temporal_spec_constructor_rejects_malformed_dates(dates, match):
+    with pytest.raises(SpecError, match=match):
+        TemporalSpec(mode="range", start="2022-01-01", end="2022-02-01", dates=dates)
+
+
 def test_temporal_spec_year_missing():
     ts = TemporalSpec(mode="year", year=None)
     with pytest.raises(SpecError, match="requires year"):
