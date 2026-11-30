@@ -1064,7 +1064,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
     capabilities = EmbedderCapabilities(
         input_chw=True,
         fetch_meta=True,
-        fetch_temporal_mode=True,
+        fetch_model_config=True,
         batch_fetch_metas=True,
         model_config_single=True,
         model_config_batch=True,
@@ -1144,7 +1144,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         spatial: SpatialSpec,
         temporal: TemporalSpec | None,
         sensor: SensorSpec,
-        temporal_mode: str | None = None,
+        model_config: dict[str, Any] | None = None,
         square_input: bool = True,
     ) -> FetchResult | None:
         """Prefetch the raw S2 6-band input for API-side tiling / export.
@@ -1155,16 +1155,13 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         path — instead of silently degrading to ``T=1``. Returns raw DN
         ``[T,6,H,W]`` (0..10000) when the window resolves to multi-frame, or
         ``None`` for a single-frame window so the caller uses the generic
-        single-composite fetch. Single/multi and the frame count follow the
-        same ``temporal_mode`` / window logic as the direct path (``model_config``
-        is unavailable at prefetch time, so an explicit ``temporal_mode`` arg,
-        the env var, or the ``auto`` default decides — matching ``olmoearth`` /
-        ``galileo``).
+        single-composite fetch. Single/multi and the frames come from
+        :meth:`plan_frames` with the request's ``model_config``, as on the
+        direct path.
         """
         sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
-        cfg = {"temporal_mode": temporal_mode} if temporal_mode is not None else None
-        plan = self.plan_frames(t, cfg)
+        plan = self.plan_frames(t, model_config)
         if not _is_series(plan):
             return None  # single-frame window: defer to the generic composite prefetch
         # Skip the whole-ROI square fetch when the API tiles the input (it squares

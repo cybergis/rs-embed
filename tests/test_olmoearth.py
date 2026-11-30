@@ -498,7 +498,7 @@ def test_fetch_input_enlarges_bbox_to_square(monkeypatch):
         spatial=wide,
         temporal=TemporalSpec.range("2022-06-01", "2022-09-01"),
         sensor=emb._default_sensor(),
-        temporal_mode="single",
+        model_config={"temporal_mode": "single"},
     )
     sq = captured["spatial"]
     x0, y0 = _to_mercator(sq.minlon, sq.minlat)
@@ -787,7 +787,7 @@ def test_fetch_input_s1_routes_to_s1_helper_and_keeps_db(monkeypatch):
         spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=256),
         temporal=TemporalSpec.year(2022),
         sensor=sensor,
-        temporal_mode="single",
+        model_config={"temporal_mode": "single"},
     )
     assert fr is not None
     # dB collection by default → values pass through unconverted
@@ -814,7 +814,7 @@ def test_fetch_input_s1_converts_linear_to_db(monkeypatch):
         spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=256),
         temporal=TemporalSpec.year(2022),
         sensor=sensor,
-        temporal_mode="single",
+        model_config={"temporal_mode": "single"},
     )
     assert fr is not None
     np.testing.assert_allclose(fr.data, -10.0, atol=1e-4)  # 10·log10(0.1)
@@ -1377,7 +1377,7 @@ def test_fetch_input_multi_s2_routes_to_binned_helper(monkeypatch):
         spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=256),
         temporal=TemporalSpec.range("2022-06-15", "2022-07-31"),
         sensor=None or emb._default_sensor(),
-        temporal_mode="multi",
+        model_config={"temporal_mode": "multi"},
     )
     assert fr is not None
     assert fr.data.shape == (2, 12, 8, 8)
@@ -1402,7 +1402,7 @@ def test_fetch_input_multi_s1_converts_linear_and_keeps_nan(monkeypatch):
         spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=256),
         temporal=TemporalSpec.range("2022-06-01", "2022-08-30"),
         sensor=sensor,
-        temporal_mode="multi",
+        model_config={"temporal_mode": "multi"},
     )
     assert fr is not None
     np.testing.assert_allclose(fr.data[0], -10.0, atol=1e-4)  # 10·log10(0.1)

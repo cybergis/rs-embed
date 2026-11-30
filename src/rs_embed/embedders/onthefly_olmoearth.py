@@ -864,7 +864,7 @@ class OlmoEarthEmbedder(EmbedderBase):
     capabilities = EmbedderCapabilities(
         input_chw=True,
         fetch_meta=True,
-        fetch_temporal_mode=True,
+        fetch_model_config=True,
         batch_fetch_metas=True,
         model_config_single=True,
         model_config_batch=True,
@@ -1014,7 +1014,7 @@ class OlmoEarthEmbedder(EmbedderBase):
         spatial: SpatialSpec,
         temporal: TemporalSpec | None,
         sensor: SensorSpec,
-        temporal_mode: str | None = None,
+        model_config: dict[str, Any] | None = None,
         square_input: bool = True,
     ) -> FetchResult | None:
         """Fetch raw OlmoEarth input, routing by ``sensor.modality`` (s2/s1).
@@ -1023,17 +1023,15 @@ class OlmoEarthEmbedder(EmbedderBase):
         the linear-power fetch is converted via 10·log10, matching the dB
         statistics used by the OlmoEarth normalizer.
 
-        ``temporal_mode="multi"`` fetches one composite per 30-day bin and
-        returns ``[T,C,H,W]`` (empty bins are all-NaN sentinel frames; see
-        the binned fetch helpers). When not given, the mode falls back to
-        ``RS_EMBED_OLMOEARTH_TEMPORAL_MODE`` / ``"single"`` so generic
-        pipeline callers keep working unchanged.
+        The frames come from :meth:`plan_frames` with the request's
+        ``model_config``, as on the direct path: a multi-frame plan fetches one
+        composite per bin and returns ``[T,C,H,W]`` (empty bins are all-NaN
+        sentinel frames; see the binned fetch helpers), else one composite.
         """
         sensor = self.resolve_input_sensor(sensor)
         modality = _normalize_modality(getattr(sensor, "modality", "s2"))
         t = temporal_to_range(temporal)
-        cfg = {"temporal_mode": temporal_mode} if temporal_mode is not None else None
-        plan = self.plan_frames(t, cfg)
+        plan = self.plan_frames(t, model_config)
 
         # Fetch-square: enlarge a rectangular ROI to a square of real imagery so
         # the encoder gets a square, in-distribution input with real spatial
@@ -1163,7 +1161,7 @@ class OlmoEarthEmbedder(EmbedderBase):
                 spatial=spatial,
                 temporal=t,
                 sensor=sensor,
-                temporal_mode=temporal_mode,
+                model_config=model_config,
             )
             assert fr is not None
             x_raw = np.asarray(fr.data, dtype=np.float32)
@@ -1279,7 +1277,6 @@ class OlmoEarthEmbedder(EmbedderBase):
 
         sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
-        temporal_mode = self.plan_frames(t, model_config).meta["temporal_mode"]
         provider = self._get_provider(backend)
         n = len(spatials)
         prefetched: list[np.ndarray | None] = [None] * n
@@ -1293,7 +1290,7 @@ class OlmoEarthEmbedder(EmbedderBase):
                 spatial=spatials[i],
                 temporal=t,
                 sensor=sensor,
-                temporal_mode=temporal_mode,
+                model_config=model_config,
             )
             assert fr is not None
             return np.asarray(fr.data, dtype=np.float32), (fr.meta or {}).get("roi_window_geo")

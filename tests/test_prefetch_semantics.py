@@ -26,8 +26,9 @@ from rs_embed.tools.serialization import input_cache_key, sensor_cache_key
 
 def test_fetch_semantics_classification():
     assert fetch_semantics_for_model("olmoearth").startswith("custom:")
-    assert fetch_semantics_for_model("agrifm") == "multi:8"
-    assert fetch_semantics_for_model("anysat") == "multi:8"
+    # own frame sampling (RS_EMBED_*_FRAMES): never shares another model's series
+    assert fetch_semantics_for_model("agrifm") == "series:AgriFMEmbedder"
+    assert fetch_semantics_for_model("anysat") == "series:AnySatEmbedder"
     assert fetch_semantics_for_model("clay") == "single"
     assert fetch_semantics_for_model("terramind") == "single"
 
@@ -145,13 +146,17 @@ def test_export_same_sensor_split_by_semantics(fake_export):
     assert provider.n_multi == 1 and provider.n_single == 1
 
 
-def test_export_same_semantics_still_dedups(fake_export):
-    """agrifm and anysat share sensor AND semantics -> one multi fetch total."""
+def test_export_models_with_their_own_frame_sampling_fetch_their_own_series(
+    fake_export, monkeypatch
+):
+    """agrifm and anysat share a sensor but each samples its own frames: a shared
+    fetch used to give anysat agrifm's 8 frames whatever RS_EMBED_ANYSAT_FRAMES said."""
+    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "4")
     run, provider = fake_export
     shapes = run(["agrifm", "anysat"])
-    assert provider.n_multi == 1 and provider.n_single == 0
-    # dedup: the shared input is stored once under the first model's key
-    assert any(s[:2] == (8, 10) for s in shapes.values())
+    assert provider.n_multi == 2 and provider.n_single == 0
+    assert shapes["agrifm"][:2] == (8, 10)
+    assert shapes["anysat"][:2] == (4, 10)
 
 
 def test_all_registered_models_have_a_semantics_fingerprint():
@@ -167,4 +172,4 @@ def test_all_registered_models_have_a_semantics_fingerprint():
         if getattr(cls, "_is_precomputed", False):
             continue
         sem = fetch_semantics_for_model(model_id)
-        assert sem == "single" or sem.startswith(("multi:", "custom:")), (model_id, sem)
+        assert sem == "single" or sem.startswith(("multi:", "custom:", "series:")), (model_id, sem)

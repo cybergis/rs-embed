@@ -273,11 +273,12 @@ class EmbedderBase:
         # time-series fetch; both are collection-agnostic and fully driven by
         # the resolved SensorSpec.
         if spec.temporal_mode == "multi":
+            # The model's own frame plan (sample_frames), as on its direct path.
             raw = fetch_multiframe_patch_raw_tchw(
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                n_frames=spec.n_frames or 8,
+                n_frames=self.plan_frames(temporal).n_frames,
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:

@@ -714,7 +714,7 @@ class GalileoEmbedder(EmbedderBase):
     capabilities = EmbedderCapabilities(
         input_chw=True,
         fetch_meta=True,
-        fetch_temporal_mode=True,
+        fetch_model_config=True,
         batch_fetch_metas=True,
         model_config_single=True,
         model_config_batch=True,
@@ -798,16 +798,15 @@ class GalileoEmbedder(EmbedderBase):
         spatial: SpatialSpec,
         temporal: TemporalSpec | None,
         sensor: SensorSpec,
-        temporal_mode: str | None = None,
+        model_config: dict[str, Any] | None = None,
         square_input: bool = True,
     ) -> FetchResult | None:
         """Fetch a window-adaptive S2 time series as ``[T,C,H,W]``.
 
         Overrides the generic base prefetch (which would fetch a fixed frame
-        count) so the API/export prefetch path uses the same monthly-adaptive
-        frame count as :meth:`get_embedding`. ``model_config`` is not available
-        here, so the mode falls back to ``RS_EMBED_GALILEO_TEMPORAL_MODE`` /
-        ``"auto"`` and ``RS_EMBED_GALILEO_FRAMES`` for a manual override.
+        count) so the API/export prefetch path fetches the same frames as
+        :meth:`get_embedding`: both plan them with :meth:`plan_frames` from the
+        request's ``model_config``.
         """
         ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
@@ -820,12 +819,7 @@ class GalileoEmbedder(EmbedderBase):
         geo_roi = FULL_WINDOW
         if square_input:
             spatial, geo_roi = square_spatial(spatial)
-        if temporal_mode is not None:
-            # Honor an explicit mode by routing it through the same resolver.
-            cfg: dict[str, Any] | None = {"temporal_mode": _normalize_temporal_mode(temporal_mode)}
-        else:
-            cfg = None
-        plan = self.plan_frames(t, cfg)
+        plan = self.plan_frames(t, model_config)
         _warn_stretched_sampling(plan.meta)
         raw_tchw = _fetch_s2_10_raw_tchw(
             provider,
