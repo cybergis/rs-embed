@@ -195,3 +195,23 @@ def test_precomputed_models_refuse_declared_dates():
 
     with pytest.raises(SpecError, match="precomputed embeddings looked up by year"):
         get_embedding("tessera", spatial=_POINT, temporal=TemporalSpec.at(*_DATES))
+
+
+def test_export_refuses_declared_dates_for_a_precomputed_model(tmp_path, monkeypatch):
+    """The refusal must stop export_batch too, not be swallowed while resolving models."""
+    from rs_embed import ExportTarget, export_batch
+    from rs_embed.core.errors import SpecError
+    from rs_embed.embedders import precomputed_tessera
+
+    def _no_lookup(*a, **k):  # fail fast (no download) if the refusal is ever lost
+        raise AssertionError("export reached the precomputed lookup")
+
+    for method in ("get_embedding", "get_embeddings_batch"):
+        monkeypatch.setattr(precomputed_tessera.TesseraEmbedder, method, _no_lookup)
+    with pytest.raises(SpecError, match="precomputed embeddings looked up by year"):
+        export_batch(
+            spatials=[_POINT],
+            temporal=TemporalSpec.at(*_DATES),
+            models=["tessera"],
+            target=ExportTarget.per_item(str(tmp_path), names=["p0"]),
+        )

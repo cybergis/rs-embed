@@ -11,7 +11,7 @@ import numpy as np
 
 from ..core.errors import ModelError, ProviderError, SpecError
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
-from ..tools.projection import COMMON_CRS, web_mercator_bounds
+from ..tools.projection import COMMON_CRS, common_grid, web_mercator_bounds
 from .base import ProviderBase
 from .fetch import fetch_bins_concurrently, s1_collection_id
 from .gee_utils import (
@@ -399,6 +399,19 @@ class GEEProvider(ProviderBase):
         bins: Sequence[tuple[str, str]] | None = None,
         backfill: bool = True,
     ) -> np.ndarray:
+        if not backfill:
+            # Checked once over the whole ROI, before a large ROI is split: a piece
+            # may miss a scene that covers the rest of the ROI.
+            self._require_images_in_bins(
+                spatial=spatial,
+                temporal=temporal,
+                collection=collection,
+                cloudy_pct=cloudy_pct,
+                bins=bins
+                if bins is not None
+                else _split_date_range(temporal.start, temporal.end, max(1, int(n_frames))),
+            )
+
         def _do(sp: SpatialSpec) -> np.ndarray:
             return self._fetch_multiframe_impl(
                 spatial=sp,
@@ -420,6 +433,43 @@ class GEEProvider(ProviderBase):
             fetch_fn=_do,
             n_bands=len(tuple(bands)),
         )
+
+    def _require_images_in_bins(
+        self,
+        *,
+        spatial: SpatialSpec,
+        temporal: TemporalSpec,
+        collection: str,
+        cloudy_pct: int | None,
+        bins: Sequence[tuple[str, str]],
+    ) -> None:
+        """Raise naming every bin without an image of *collection* over the ROI."""
+        import ee
+
+        self.ensure_ready()
+        region = self.get_region(spatial)
+        col = (
+            ee.ImageCollection(str(collection))
+            .filterDate(temporal.start, temporal.end)
+            .filterBounds(region)
+        )
+        col = _filter_clouds(col, collection=str(collection), cloudy_pct=cloudy_pct)
+        try:
+            counts = [
+                int(n) for n in ee.List([col.filterDate(a, b).size() for a, b in bins]).getInfo()
+            ]
+        except Exception as e:
+            raise ProviderError(
+                f"Failed to query image count for {str(collection)!r} "
+                f"over {len(bins)} time bin(s): {e}"
+            ) from e
+        empty = [b for b, n in zip(bins, counts, strict=True) if n == 0]
+        if empty:
+            raise ProviderError(
+                f"No {str(collection)!r} image over the ROI in {len(empty)} of {len(bins)} "
+                f"time bin(s): {', '.join(_describe_bin(a, b) for a, b in empty)}. "
+                "These frames are not back-filled from other dates."
+            )
 
     def _fetch_multiframe_impl(
         self,
@@ -476,13 +526,6 @@ class GEEProvider(ProviderBase):
         if counts[0] == 0 and backfill:
             raise ProviderError(_no_images_found_message(collection=str(collection)))
         bin_has_data = [n > 0 for n in counts[1:]]
-        if not backfill and not all(bin_has_data):
-            empty = [b for b, ok in zip(bins, bin_has_data, strict=True) if not ok]
-            raise ProviderError(
-                f"No {str(collection)!r} image over the ROI in {len(empty)} of {len(bins)} "
-                f"time bin(s): {', '.join(_describe_bin(a, b) for a, b in empty)}. "
-                "These frames are not back-filled from other dates."
-            )
 
         comp = str(composite).lower().strip()
         if comp not in {"median", "mosaic"}:
@@ -513,6 +556,18 @@ class GEEProvider(ProviderBase):
         binned: list[np.ndarray | None] = [None] * len(bins)
         for i, frame in zip(filled_idx, sampled, strict=True):
             binned[i] = frame
+
+        if not backfill:
+            # Frames that must not borrow other dates (declared acquisitions). The
+            # ROI as a whole has imagery in every bin (_require_images_in_bins); a
+            # piece of a split ROI without that day's scene keeps no-data pixels,
+            # as a composite does outside its scene footprint.
+            shape = next((f.shape for f in binned if f is not None), None)
+            if shape is None:
+                h, w = common_grid(spatial, scale_m=float(scale_m)).shape
+                shape = (len(tuple(resolved_bands)), h, w)
+            nodata = np.full(shape, float(fill_value), dtype=np.float32)
+            return np.stack([f if f is not None else nodata for f in binned], axis=0)
 
         # The whole-window composite only stands in for empty bins, so it is sampled
         # only when one is empty — on its own, after the bins, so it never competes

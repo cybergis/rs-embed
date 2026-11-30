@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-from ..core.errors import ModelError
+from ..core.errors import ModelError, SpecError
 from ..core.registry import get_embedder_cls
 from ..core.specs import FetchSpec, OutputSpec, SensorSpec, SpatialSpec, TemporalSpec
 from ..core.types import (
@@ -203,8 +203,8 @@ def resolve_export_model_configs(
                 method_name="get_embedding",
             )
             desc = emb_check.describe() or {}
-        except ModelError:
-            raise
+        except (ModelError, SpecError):
+            raise  # a refused model or temporal must stop the export
         except Exception as _e:
             desc = {}
 

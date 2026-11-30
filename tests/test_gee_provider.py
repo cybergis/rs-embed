@@ -1415,3 +1415,21 @@ def test_multiframe_fetch_without_backfill_names_the_empty_bins(monkeypatch):
             backfill=False,
         )
     assert fake.sampled == []  # refused from the image counts, before any pixels
+
+
+def test_a_split_piece_without_a_declared_days_scene_keeps_no_data(monkeypatch):
+    """Coverage of declared frames is checked over the whole ROI; a piece of a
+    split ROI outside that day's scene gets fill values, not another date's."""
+    fake = _make_multiframe_fake_ee(bin_values=[2.0, None], fallback_value=9.0)
+    provider = _multiframe_provider(monkeypatch, fake)
+    arr = provider._fetch_multiframe_impl(
+        spatial=_SPATIAL,
+        temporal=TemporalSpec.range("2024-01-03", "2024-02-11"),
+        collection="FAKE/COLL",
+        bands=("B1",),
+        bins=(("2024-01-03", "2024-01-04"), ("2024-02-10", "2024-02-11")),
+        backfill=False,
+        fill_value=-1.0,
+    )
+    assert arr[:, 0, 0, 0].tolist() == [2.0, -1.0]
+    assert 9.0 not in fake.sampled  # the whole-window composite is never used

@@ -103,7 +103,7 @@ With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the fr
 
 - each date is fetched as its own **UTC day** `[d, d+1)` (GEE filters on `system:time_start`, so this is the date in Sentinel-2 product names); scenes of that day are composited with `SensorSpec.composite`;
 - the scene-level `cloudy_pct` filter is **skipped**, since you chose the scene and its tile-wide cloud cover says little about your ROI. rs-embed applies **no cloud mask**, so a cloudy scene goes to the model as it is;
-- a date without imagery over the ROI raises an error naming it; it is never back-filled from other dates. A large ROI fetched in pieces raises when any piece has no imagery that day;
+- a date without imagery over the ROI raises an error naming it; it is never back-filled from other dates. Where that day's scene covers only part of the ROI, the rest is `fill_value`, as in any composite;
 - a model that embeds one image (`clay`, `dofa`, `remoteclip`, ...) takes exactly one date, and `temporal_mode="single"` refuses several dates;
 - precomputed models (`tessera`, `gse`, `copernicus`) look embeddings up by year and refuse declared dates.
 

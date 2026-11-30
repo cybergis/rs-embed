@@ -14,7 +14,7 @@ import numpy as np
 from ..core.errors import ModelError, ProviderError
 from ..core.products import collection_for_product, product_for_collection
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
-from ..tools.temporal import declared_frame_plan
+from ..tools.temporal import declared_frame_plan, split_temporal_range
 from .base import ProviderBase
 
 # Per-time-bin fetches can run inside callers that are already concurrent (export
@@ -78,21 +78,25 @@ def _fetch_bins_on_threads(n: int, fetch_one: Callable[[int], Any], *, workers: 
 # ---------------------------------------------------------------------------
 
 
-def _declared_composite_date(temporal: TemporalSpec | None) -> str | None:
-    """The declared date a single composite stands for; ``None`` for a window.
+def _declared_composite(
+    temporal: TemporalSpec | None,
+) -> tuple[TemporalSpec | None, str | None]:
+    """``(temporal to fetch, declared date)`` of a single composite.
 
-    A composite merges every scene of its window, so it cannot stand for
-    several declared acquisitions.
+    A declared date is fetched as its own day, whatever window the spec
+    carries; a window is fetched as given (date ``None``). A composite merges
+    every scene of its window, so it cannot stand for several declared
+    acquisitions.
     """
     if temporal is None or temporal.dates is None:
-        return None
+        return temporal, None
     if len(temporal.dates) > 1:
         raise ModelError(
             f"TemporalSpec.at declares {len(temporal.dates)} acquisition dates, but this "
             "fetch builds one composite image: a model that embeds a single image takes "
             "one date."
         )
-    return temporal.dates[0]
+    return TemporalSpec.at(temporal.dates[0]), temporal.dates[0]
 
 
 def _declared_bins(
@@ -129,7 +133,7 @@ def fetch_sensor_patch_chw(
     A declared acquisition date (``TemporalSpec.at``) fetches that day without
     the scene-level ``cloudy_pct`` filter; several declared dates are refused.
     """
-    declared_date = _declared_composite_date(temporal)
+    temporal, declared_date = _declared_composite(temporal)
     if declared_date is not None:
         sensor = dataclasses.replace(sensor, cloudy_pct=None)  # type: ignore[arg-type]
     try:
@@ -183,7 +187,7 @@ def fetch_collection_patch_all_bands_chw(
     composite: str = "median",
 ) -> tuple[np.ndarray, tuple[str, ...]]:
     """Fetch all bands for a collection as CHW float32."""
-    declared_date = _declared_composite_date(temporal)
+    temporal, declared_date = _declared_composite(temporal)
     try:
         arr, names = provider.fetch_collection_patch_all_bands_chw(
             spatial=spatial,
@@ -260,7 +264,7 @@ def fetch_s1_vvvh_raw_chw(
 ) -> np.ndarray:
     """Fetch Sentinel-1 VV/VH as raw float32 CHW."""
     _require_s1_support(provider, "fetch_s1_vvvh_raw_chw")
-    declared_date = _declared_composite_date(temporal)
+    temporal, declared_date = _declared_composite(temporal)
     try:
         arr = provider.fetch_s1_vvvh_raw_chw(  # type: ignore[attr-defined]
             spatial=spatial,
@@ -296,7 +300,7 @@ def fetch_s1_vvvh_raw_chw_with_meta(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Fetch Sentinel-1 VV/VH as raw float32 CHW together with fetch metadata."""
     _require_s1_support(provider, "fetch_s1_vvvh_raw_chw_with_meta")
-    declared_date = _declared_composite_date(temporal)
+    temporal, declared_date = _declared_composite(temporal)
     try:
         arr, meta = provider.fetch_s1_vvvh_raw_chw_with_meta(  # type: ignore[attr-defined]
             spatial=spatial,
@@ -402,19 +406,28 @@ def fetch_multiframe_patch_raw_tchw(
     declared = _declared_bins(temporal, bins)
     if declared is not None:
         bins, cloudy_pct = declared, None
+    if bins is not None:
+        bins = tuple((str(a), str(b)) for a, b in bins)
+        n_frames = len(bins)
+    # A provider splits the window equally by itself; bins and backfill go to it
+    # only when they change that, so a provider without them still serves windows.
+    extra: dict[str, Any] = {}
+    if bins is not None and bins != split_temporal_range(temporal, n_frames):
+        extra["bins"] = bins
+    if declared is not None:
+        extra["backfill"] = False
     try:
         arr = provider.fetch_multiframe_collection_raw_tchw(
             spatial=spatial,
             temporal=temporal,
             collection=str(collection),
             bands=tuple(str(b) for b in bands),
-            n_frames=len(bins) if bins is not None else int(n_frames),
+            n_frames=int(n_frames),
             scale_m=int(scale_m),
             cloudy_pct=(int(cloudy_pct) if cloudy_pct is not None else None),
             composite=str(composite),
             fill_value=float(fill_value),
-            bins=tuple(tuple(b) for b in bins) if bins is not None else None,
-            backfill=declared is None,
+            **extra,
         )
     except ProviderError as exc:
         raise ModelError(str(exc)) from exc

@@ -412,24 +412,60 @@ def test_declared_dates_fetch_their_days_without_cloud_filter_or_backfill():
         )
 
 
-def test_a_window_still_fetches_with_cloud_filter_and_backfill():
+def test_a_window_fetch_keeps_the_providers_own_call():
+    """An equal split goes to the provider as n_frames, so a provider without
+    bins/backfill (a custom one) still serves windows; other bins are passed."""
+
+    class _StrictProvider:  # the multi-frame signature before bins/backfill existed
+        def __init__(self):
+            self.calls = []
+
+        def fetch_multiframe_collection_raw_tchw(
+            self,
+            *,
+            spatial,
+            temporal,
+            collection,
+            bands,
+            n_frames,
+            scale_m,
+            cloudy_pct,
+            composite,
+            fill_value,
+        ):
+            self.calls.append((n_frames, cloudy_pct))
+            return np.arange(n_frames * 3 * 4, dtype=np.float32).reshape(n_frames, 3, 2, 2)
+
+    provider = _StrictProvider()
+    window = TemporalSpec.range("2024-01-01", "2024-03-01")
+    ru.fetch_multiframe_patch_raw_tchw(
+        provider,
+        spatial=_BOX,
+        temporal=window,
+        bands=("B4", "B3", "B2"),
+        collection="C",
+        bins=(("2024-01-01", "2024-01-31"), ("2024-01-31", "2024-03-01")),  # equal split
+        cloudy_pct=30,
+    )
+    assert provider.calls == [(2, 30)]
+
     seen = {}
 
-    class _FakeProvider:
+    class _Provider:
         def fetch_multiframe_collection_raw_tchw(self, **kwargs):
             seen.update(kwargs)
             return np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 2, 2)
 
+    fixed = (("2024-01-01", "2024-02-01"), ("2024-02-01", "2024-03-01"))  # not an equal split
     ru.fetch_multiframe_patch_raw_tchw(
-        _FakeProvider(),
+        _Provider(),
         spatial=_BOX,
-        temporal=TemporalSpec.range("2024-01-01", "2024-03-01"),
+        temporal=window,
         bands=("B4", "B3", "B2"),
         collection="C",
-        bins=(("2024-01-01", "2024-02-01"), ("2024-02-01", "2024-03-01")),
-        cloudy_pct=30,
+        bins=fixed,
     )
-    assert (seen["cloudy_pct"], seen["backfill"], seen["n_frames"]) == (30, True, 2)
+    assert seen["bins"] == fixed and "backfill" not in seen
 
 
 def test_a_composite_takes_one_declared_date_unfiltered_and_names_it_on_failure():
@@ -470,3 +506,21 @@ def test_binned_fetch_of_declared_dates_raises_instead_of_an_empty_frame():
             bands=("B1",),
         )
     assert sorted(asked) == [(("2024-01-03",), None), (("2024-02-10",), None)]
+
+
+def test_a_declared_date_is_fetched_as_its_day_whatever_window_the_spec_carries():
+    seen = {}
+
+    class _FakeProvider:
+        def fetch_sensor_patch_chw(self, *, spatial, temporal, sensor, to_float_image=False):
+            seen["window"] = (temporal.start, temporal.end)
+            return np.ones((1, 2, 2), dtype=np.float32)
+
+    wide = TemporalSpec(mode="range", start="2024-01-01", end="2025-01-01", dates=("2024-04-03",))
+    ru.fetch_sensor_patch_chw(
+        _FakeProvider(),
+        spatial=_BOX,
+        temporal=wide,
+        sensor=SensorSpec(collection="C", bands=("B1",), cloudy_pct=30),
+    )
+    assert seen["window"] == ("2024-04-03", "2024-04-04")  # not a year without cloud filter

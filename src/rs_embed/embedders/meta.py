@@ -137,6 +137,11 @@ def build_meta(
     """
     t_dict = temporal_to_dict(temporal)
     product = product_for_collection(source) if source else None
+    sensor_dict = _sensor_to_dict(sensor)
+    if temporal is not None and temporal.dates is not None and isinstance(sensor_dict, dict):
+        # Declared acquisition dates are fetched without the scene cloud filter.
+        if "cloudy_pct" in sensor_dict:
+            sensor_dict = {**sensor_dict, "cloudy_pct": None}
 
     meta: dict[str, Any] = {
         "model": model,
@@ -144,7 +149,7 @@ def build_meta(
         "backend": backend,
         "source": source,
         "product": product.id if product is not None else None,
-        "sensor": _sensor_to_dict(sensor),
+        "sensor": sensor_dict,
         "temporal": t_dict,
         "image_size": int(image_size) if image_size is not None else None,
     }
