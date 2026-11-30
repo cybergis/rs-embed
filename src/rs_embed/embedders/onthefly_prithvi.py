@@ -470,17 +470,17 @@ def _fetch_s2_prithvi6_tchw(
     temporal: TemporalSpec,
     *,
     sensor: SensorSpec,
-    n_frames: int,
+    bins: tuple[tuple[str, str], ...],
 ) -> np.ndarray:
     """Fetch an S2 6-band time series as raw float32 [T,6,H,W] in [0,10000].
 
-    One frame per equal sub-window of *temporal*, in time order.
+    One frame per bin of the frame plan, in time order.
     """
     return _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        n_frames=int(n_frames),
+        bins=bins,
         **sensor_fetch_kwargs(sensor),
     )
 
@@ -1173,7 +1173,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             provider,
             spatial=spatial,
             temporal=t,
-            n_frames=plan.n_frames,
+            bins=plan.bins,
             sensor=sensor,
         )
         meta: dict[str, Any] = {
@@ -1424,7 +1424,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 provider,
                 spatial=spatial,
                 temporal=t,
-                n_frames=plan.n_frames,
+                bins=plan.bins,
                 sensor=sensor,
             )
         raw_tchw, timeline = _series_with_timeline(input_chw, t, plan)
@@ -1526,7 +1526,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     provider,
                     spatial=sq,
                     temporal=t,
-                    n_frames=plan.n_frames,
+                    bins=plan.bins,
                     sensor=sensor,
                 ).astype(np.float32)
             return _fetch_s2_prithvi6_chw(

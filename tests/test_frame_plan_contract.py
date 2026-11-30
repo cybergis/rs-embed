@@ -37,6 +37,7 @@ from rs_embed.tools.temporal import split_date_range
 _POINT = PointBuffer(lon=-88.2, lat=40.1, buffer_m=320)
 _YEAR = TemporalSpec.range("2022-01-01", "2023-01-01")
 _SUMMER = TemporalSpec.range("2022-06-01", "2022-09-01")
+_DECLARED = TemporalSpec.at("2022-04-03", "2022-07-22", "2022-09-30")
 
 
 class _Stop(BaseException):
@@ -63,6 +64,12 @@ _CASES = [
     ("olmoearth", _SUMMER, {"temporal_mode": "single"}, {}),
     ("anysat", _YEAR, None, {"RS_EMBED_ANYSAT_FRAMES": "4"}),
     ("agrifm", _YEAR, None, {"RS_EMBED_AGRIFM_FRAMES": "5"}),
+    # declared acquisition dates: one day each, whatever the model's own sampling
+    ("galileo", _DECLARED, {"n_frames": 5}, {}),
+    ("prithvi", _DECLARED, None, {}),
+    ("olmoearth", _DECLARED, None, {}),
+    ("anysat", _DECLARED, None, {"RS_EMBED_ANYSAT_FRAMES": "4"}),
+    ("agrifm", _DECLARED, None, {}),
 ]
 
 
@@ -79,8 +86,10 @@ def test_every_self_sampling_model_is_covered():
 
 
 def _install_spies(monkeypatch, module, seen: list):
-    def multi(provider, *, temporal, n_frames, **kw):
-        seen.append(split_date_range(temporal.start, temporal.end, n_frames))
+    def multi(provider, *, temporal, bins=None, n_frames=8, **kw):
+        if bins is None:  # the provider's own equal split
+            bins = split_date_range(temporal.start, temporal.end, n_frames)
+        seen.append(tuple(tuple(b) for b in bins))
         raise _Stop
 
     def single(provider, *, temporal, **kw):
@@ -115,7 +124,9 @@ def _kw(fn, model_config):
 
 
 @pytest.mark.parametrize(
-    "model, temporal, model_config, env", _CASES, ids=[f"{c[0]}-{c[2]}" for c in _CASES]
+    "model, temporal, model_config, env",
+    _CASES,
+    ids=[f"{c[0]}-{'at' if c[1].dates else c[2]}" for c in _CASES],
 )
 def test_direct_prefetch_and_batch_fetch_the_planned_frames(
     model, temporal, model_config, env, monkeypatch
@@ -171,9 +182,9 @@ def test_public_api_prefetch_follows_the_requests_model_config(monkeypatch):
 
     fetched: list[int] = []
 
-    def multi(provider, *, n_frames, bands, **kw):
-        fetched.append(int(n_frames))
-        return np.ones((int(n_frames), len(bands), 16, 16), np.float32)
+    def multi(provider, *, bins, bands, **kw):
+        fetched.append(len(bins))
+        return np.ones((len(bins), len(bands), 16, 16), np.float32)
 
     def single(provider, **kw):
         fetched.append(1)

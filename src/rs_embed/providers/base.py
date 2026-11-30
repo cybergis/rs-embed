@@ -152,6 +152,8 @@ class ProviderBase:
         cloudy_pct: int | None = 30,
         composite: str = "median",
         fill_value: float = 0.0,
+        bins: Sequence[tuple[str, str]] | None = None,
+        backfill: bool = True,
     ) -> np.ndarray:
         """Fetch multi-frame collection patch as ``[T,C,H,W]``.
 
@@ -166,7 +168,8 @@ class ProviderBase:
         bands : Sequence[str]
             Band names and order to fetch.
         n_frames : int
-            Number of temporal frames to sample.
+            Number of temporal frames to sample (equal sub-windows of
+            *temporal*) when *bins* is not given.
         scale_m : int
             Pixel scale in meters.
         cloudy_pct : int or None
@@ -175,6 +178,12 @@ class ProviderBase:
             Temporal compositing strategy.
         fill_value : float
             Fill value for missing pixels.
+        bins : Sequence[tuple[str, str]] or None
+            The ``[start, end)`` date window of each frame, in order; one
+            frame per bin.
+        backfill : bool
+            Fill a bin without imagery from the whole-window composite. With
+            ``False`` such a bin raises ``ProviderError`` naming it.
 
         Returns
         -------

@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 from collections.abc import Sequence
+from datetime import date, timedelta
 from typing import Any
 
 import numpy as np
@@ -50,6 +51,13 @@ def _ee_initialized_for(project: str | None) -> bool:
     # ee.Reset() ends the session without rs-embed noticing; ask ee when it can tell.
     is_initialized = getattr(getattr(ee, "data", None), "is_initialized", None)
     return is_initialized is None or bool(is_initialized())
+
+
+def _describe_bin(start: str, end: str) -> str:
+    """``start`` for a one-day bin (a declared acquisition date), else ``start..end``."""
+    if date.fromisoformat(end) - date.fromisoformat(start) == timedelta(days=1):
+        return start
+    return f"{start}..{end}"
 
 
 class GEEProvider(ProviderBase):
@@ -388,6 +396,8 @@ class GEEProvider(ProviderBase):
         cloudy_pct: int | None = 30,
         composite: str = "median",
         fill_value: float = 0.0,
+        bins: Sequence[tuple[str, str]] | None = None,
+        backfill: bool = True,
     ) -> np.ndarray:
         def _do(sp: SpatialSpec) -> np.ndarray:
             return self._fetch_multiframe_impl(
@@ -400,6 +410,8 @@ class GEEProvider(ProviderBase):
                 cloudy_pct=cloudy_pct,
                 composite=composite,
                 fill_value=fill_value,
+                bins=bins,
+                backfill=backfill,
             )
 
         return _fetch_with_bbox_fallback(
@@ -421,6 +433,8 @@ class GEEProvider(ProviderBase):
         cloudy_pct: int | None = 30,
         composite: str = "median",
         fill_value: float = 0.0,
+        bins: Sequence[tuple[str, str]] | None = None,
+        backfill: bool = True,
     ) -> np.ndarray:
         import ee
 
@@ -441,7 +455,11 @@ class GEEProvider(ProviderBase):
         # One entry per bin (None = no imagery in that bin) so frame i always
         # corresponds to bin i — consumers (e.g. prithvi's midpoint dates)
         # rely on that alignment. Bin collections are built here, in order.
-        bins = _split_date_range(temporal.start, temporal.end, max(1, int(n_frames)))
+        if bins is None:
+            bins = _split_date_range(temporal.start, temporal.end, max(1, int(n_frames)))
+        else:
+            bins = tuple((str(a), str(b)) for a, b in bins)
+            n_frames = len(bins)
         bin_cols = [col_all.filterDate(start_i, end_i) for start_i, end_i in bins]
         # Whole-window and per-bin image counts in one round trip.
         try:
@@ -455,9 +473,16 @@ class GEEProvider(ProviderBase):
                 f"Failed to query image count for {str(collection)!r} "
                 f"over {len(bins)} time bin(s): {e}"
             ) from e
-        if counts[0] == 0:
+        if counts[0] == 0 and backfill:
             raise ProviderError(_no_images_found_message(collection=str(collection)))
         bin_has_data = [n > 0 for n in counts[1:]]
+        if not backfill and not all(bin_has_data):
+            empty = [b for b, ok in zip(bins, bin_has_data, strict=True) if not ok]
+            raise ProviderError(
+                f"No {str(collection)!r} image over the ROI in {len(empty)} of {len(bins)} "
+                f"time bin(s): {', '.join(_describe_bin(a, b) for a, b in empty)}. "
+                "These frames are not back-filled from other dates."
+            )
 
         comp = str(composite).lower().strip()
         if comp not in {"median", "mosaic"}:

@@ -278,7 +278,7 @@ class EmbedderBase:
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                n_frames=self.plan_frames(temporal).n_frames,
+                bins=self.plan_frames(temporal).bins,
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:

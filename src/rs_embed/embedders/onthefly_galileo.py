@@ -156,13 +156,13 @@ def _fetch_s2_10_raw_tchw(
     temporal: TemporalSpec,
     *,
     sensor: SensorSpec,
-    n_frames: int = 8,
+    bins: tuple[tuple[str, str], ...],
 ) -> np.ndarray:
     raw = _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        n_frames=int(n_frames),
+        bins=bins,
         **sensor_fetch_kwargs(sensor),
     )
     return np.clip(raw, 0.0, 10000.0).astype(np.float32)
@@ -826,7 +826,7 @@ class GalileoEmbedder(EmbedderBase):
             spatial,
             t,
             sensor=ss,
-            n_frames=plan.n_frames,
+            bins=plan.bins,
         )
         meta = {**plan.meta, **(roi_fetch_meta(geo_roi) or {})}
         return FetchResult(data=raw_tchw, meta=meta)
@@ -889,7 +889,7 @@ class GalileoEmbedder(EmbedderBase):
                 spatial,
                 t,
                 sensor=ss,
-                n_frames=plan.n_frames,
+                bins=plan.bins,
             )
         else:
             # A provided series keeps its own T; a single CHW image is one frame
@@ -1046,7 +1046,7 @@ class GalileoEmbedder(EmbedderBase):
                 sq,
                 t,
                 sensor=ss,
-                n_frames=plan.n_frames,
+                bins=plan.bins,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

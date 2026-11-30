@@ -1050,6 +1050,7 @@ class OlmoEarthEmbedder(EmbedderBase):
                     provider,
                     spatial=spatial,
                     bins=plan.bins,
+                    temporal=t,
                     **sensor_fetch_kwargs(sensor),
                 )
             else:
@@ -1057,6 +1058,7 @@ class OlmoEarthEmbedder(EmbedderBase):
                     provider,
                     spatial=spatial,
                     bins=plan.bins,
+                    temporal=t,
                     scale_m=int(sensor.scale_m),
                     use_float_linear=bool(sensor.use_float_linear),
                     composite=str(sensor.composite),

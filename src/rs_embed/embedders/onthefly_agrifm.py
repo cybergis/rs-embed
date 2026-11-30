@@ -518,13 +518,13 @@ def _fetch_s2_10_raw_tchw(
     temporal: TemporalSpec,
     *,
     sensor: SensorSpec,
-    n_frames: int = 8,
+    bins: tuple[tuple[str, str], ...],
 ) -> np.ndarray:
     return _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        n_frames=int(n_frames),
+        bins=bins,
         **sensor_fetch_kwargs(sensor),
     )
 
@@ -690,7 +690,7 @@ class AgriFMEmbedder(EmbedderBase):
                 spatial,
                 t,
                 sensor=sensor,
-                n_frames=plan.n_frames,
+                bins=plan.bins,
             )
         else:
             # A provided series keeps its own T; a single CHW image is one frame
@@ -815,7 +815,7 @@ class AgriFMEmbedder(EmbedderBase):
                 sq,
                 t,
                 sensor=sensor,
-                n_frames=plan.n_frames,
+                bins=plan.bins,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

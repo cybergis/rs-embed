@@ -125,7 +125,7 @@ def test_get_embedding_multi_uses_window_frame_count(monkeypatch):
         [np.full((6, 16, 16), 1000.0 * (k + 1), dtype=np.float32) for k in range(4)], axis=0
     )
     monkeypatch.setattr(
-        pr, "_fetch_s2_prithvi6_tchw", lambda *a, n_frames, **k: raw[:n_frames].copy()
+        pr, "_fetch_s2_prithvi6_tchw", lambda *a, bins, **k: raw[: len(bins)].copy()
     )
     monkeypatch.setattr(
         pr,
@@ -175,7 +175,7 @@ def test_get_embedding_multi_collapses_duplicate_frames_to_one(monkeypatch):
     # Provider returns identical frames (window had no temporal diversity).
     dup = np.stack([np.full((6, 16, 16), 1234.0, dtype=np.float32)] * 4, axis=0)
     monkeypatch.setattr(
-        pr, "_fetch_s2_prithvi6_tchw", lambda *a, n_frames, **k: dup[:n_frames].copy()
+        pr, "_fetch_s2_prithvi6_tchw", lambda *a, bins, **k: dup[: len(bins)].copy()
     )
     monkeypatch.setattr(
         pr,
@@ -371,9 +371,9 @@ def test_fetch_input_multi_window_returns_adaptive_tchw(monkeypatch):
     emb = _prithvi_embedder()
     seen = {}
 
-    def _fake_fetch(provider, *, spatial, temporal, n_frames, **kw):
-        seen["n_frames"] = int(n_frames)
-        return np.zeros((int(n_frames), 6, 8, 8), dtype=np.float32)
+    def _fake_fetch(provider, *, spatial, temporal, bins, **kw):
+        seen["n_frames"] = len(bins)
+        return np.zeros((len(bins), 6, 8, 8), dtype=np.float32)
 
     monkeypatch.setattr(pr, "_fetch_s2_prithvi6_tchw", _fake_fetch)
 

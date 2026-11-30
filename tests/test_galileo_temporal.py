@@ -146,9 +146,9 @@ def test_fetch_input_override_uses_adaptive_frame_count(monkeypatch):
     emb = gal.GalileoEmbedder()
     seen = {}
 
-    def _fake_fetch(provider, spatial, temporal, *, n_frames, **kw):
-        seen["n_frames"] = int(n_frames)
-        return np.full((int(n_frames), 10, 8, 8), 1000.0, dtype=np.float32)
+    def _fake_fetch(provider, spatial, temporal, *, bins, **kw):
+        seen["n_frames"] = len(bins)
+        return np.full((len(bins), 10, 8, 8), 1000.0, dtype=np.float32)
 
     monkeypatch.setattr(gal, "_fetch_s2_10_raw_tchw", _fake_fetch)
 
@@ -168,9 +168,9 @@ def test_fetch_input_override_single_for_short_window(monkeypatch):
     emb = gal.GalileoEmbedder()
     seen = {}
 
-    def _fake_fetch(provider, spatial, temporal, *, n_frames, **kw):
-        seen["n_frames"] = int(n_frames)
-        return np.full((int(n_frames), 10, 8, 8), 1000.0, dtype=np.float32)
+    def _fake_fetch(provider, spatial, temporal, *, bins, **kw):
+        seen["n_frames"] = len(bins)
+        return np.full((len(bins), 10, 8, 8), 1000.0, dtype=np.float32)
 
     monkeypatch.setattr(gal, "_fetch_s2_10_raw_tchw", _fake_fetch)
     emb.fetch_input(
@@ -194,9 +194,9 @@ def test_batch_uses_adaptive_frame_count_and_threads_model_config(monkeypatch):
 
     fetched = {}
 
-    def _fake_fetch(provider, spatial, temporal, *, n_frames, **kw):
-        fetched["n_frames"] = int(n_frames)
-        return np.full((int(n_frames), 10, 8, 8), 2222.0, dtype=np.float32)
+    def _fake_fetch(provider, spatial, temporal, *, bins, **kw):
+        fetched["n_frames"] = len(bins)
+        return np.full((len(bins), 10, 8, 8), 2222.0, dtype=np.float32)
 
     monkeypatch.setattr(gal, "_fetch_s2_10_raw_tchw", _fake_fetch)
 
@@ -229,9 +229,9 @@ def test_batch_explicit_n_frames_override(monkeypatch):
 
     fetched = {}
 
-    def _fake_fetch(provider, spatial, temporal, *, n_frames, **kw):
-        fetched["n_frames"] = int(n_frames)
-        return np.full((int(n_frames), 10, 8, 8), 1.0, dtype=np.float32)
+    def _fake_fetch(provider, spatial, temporal, *, bins, **kw):
+        fetched["n_frames"] = len(bins)
+        return np.full((len(bins), 10, 8, 8), 1.0, dtype=np.float32)
 
     monkeypatch.setattr(gal, "_fetch_s2_10_raw_tchw", _fake_fetch)
     monkeypatch.setattr(
