@@ -7,7 +7,6 @@ import re
 import sys
 import types
 import urllib.request
-import warnings
 from functools import lru_cache
 from typing import Any
 
@@ -36,6 +35,7 @@ from ..providers.fetch import (
 from ..providers.resolution import (
     is_provider_backend,
 )
+from ..tools.normalization import coerce_input_to_tchw as _coerce_input_to_tchw
 from ..tools.runtime import (
     load_cached_with_device as _load_cached_with_device,
 )
@@ -674,7 +674,6 @@ class AgriFMEmbedder(EmbedderBase):
         # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
         # when the API prefetched a square. The output grid is cropped back to it.
         geo_roi = geo_roi_from_meta(fetch_meta)
-        n_frames = self._resolve_frames()  # a single CHW image is repeated to this T
         plan = self.plan_frames(t)
         image_size = max(
             16, int(os.environ.get("RS_EMBED_AGRIFM_IMG", str(self.DEFAULT_IMAGE_SIZE)))
@@ -684,7 +683,6 @@ class AgriFMEmbedder(EmbedderBase):
         ckpt_path = _resolve_ckpt_path()
         input_mode = "provider_multiframe"
         input_original_frames: int | None = None
-        input_repeated_to_t = False
         if input_chw is None:
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
             raw_tchw = _fetch_s2_10_raw_tchw(
@@ -695,40 +693,11 @@ class AgriFMEmbedder(EmbedderBase):
                 n_frames=plan.n_frames,
             )
         else:
-            raw = np.asarray(input_chw, dtype=np.float32)
-            if raw.ndim == 3:
-                if int(raw.shape[0]) != len(_S2_10_BANDS):
-                    raise ModelError(
-                        f"input_chw must be CHW with 10 bands for agrifm, got {raw.shape}"
-                    )
-                warnings.warn(
-                    f"AgriFM received CHW input and is repeating it to T={n_frames}. "
-                    "This changes temporal semantics; prefer real TCHW input when available.",
-                    category=UserWarning,
-                    stacklevel=2,
-                )
-                raw_tchw = np.repeat(raw[None, ...], repeats=n_frames, axis=0).astype(np.float32)
-                input_mode = "chw_repeated_to_t"
-                input_original_frames = 1
-                input_repeated_to_t = True
-            elif raw.ndim == 4:
-                if int(raw.shape[1]) != len(_S2_10_BANDS):
-                    raise ModelError(
-                        f"input_chw must be TCHW with C=10 for agrifm, got {raw.shape}"
-                    )
-                # Preserve the provided series' own T (the prefetch may have
-                # fetched a different frame count than the runtime config);
-                # temporal metadata below follows raw_tchw.shape[0], so
-                # padding/truncating to n_frames would misalign frames.
-                raw_tchw = raw.astype(np.float32, copy=False)
-                input_original_frames = int(raw_tchw.shape[0])
-                input_mode = "tchw_exact"
-            else:
-                raise ModelError(
-                    f"input_chw must be CHW (10 bands) or TCHW (T,10,H,W), got {getattr(raw, 'shape', None)}"
-                )
-            raw_tchw = np.nan_to_num(raw_tchw, nan=0.0, posinf=0.0, neginf=0.0)
-            raw_tchw = np.clip(raw_tchw, 0.0, 10000.0).astype(np.float32)
+            # A provided series keeps its own T; a single CHW image is one frame
+            # (T=1), as upstream AgriFM feeds single-date data.
+            raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="agrifm")
+            input_original_frames = int(raw_tchw.shape[0])
+            input_mode = "chw_single_frame" if np.ndim(input_chw) == 3 else "tchw_exact"
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
@@ -744,7 +713,6 @@ class AgriFMEmbedder(EmbedderBase):
             "input_frames": int(raw_tchw.shape[0]),
             "input_mode": input_mode,
             "input_original_frames": input_original_frames,
-            "input_repeated_to_t": bool(input_repeated_to_t),
         }
         report = maybe_inspect_chw(
             np.clip(raw_tchw[0] / 10000.0, 0.0, 1.0).astype(np.float32),

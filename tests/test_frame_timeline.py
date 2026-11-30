@@ -102,13 +102,9 @@ def test_frame_count_must_be_positive():
 # ── FrameTimeline ──────────────────────────────────────────────────
 
 
-def test_take_and_repeated_keep_dates_aligned_with_frames():
+def test_take_keeps_dates_aligned_with_frames():
     tl = FrameTimeline(("2022-01-01", "2022-02-01", "2022-03-01"), "acquisition")
     assert tl.take([0, 2]) == FrameTimeline(("2022-01-01", "2022-03-01"), "acquisition")
-    one = FrameTimeline(("2022-01-01",), "window")
-    assert one.repeated(3).dates == ("2022-01-01",) * 3
-    with pytest.raises(ModelError, match="single-frame"):
-        tl.repeated(3)
 
 
 def test_meta_is_json_friendly():

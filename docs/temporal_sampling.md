@@ -39,7 +39,7 @@ How each model turns `TemporalSpec.range(start, end)` (length = `window_days`) i
 | [`agrifm`](models/agrifm.md) | none (frame order only) | dense intra-season | — (no `auto`; always multi) | fixed `N` equal frames (`RS_EMBED_AGRIFM_FRAMES`, default 8) | — | n/a — no calendar encoding, only frame order |
 
 !!! note "Why `anysat` and `agrifm` keep a fixed frame count"
-    `anysat` injects each frame's real day-of-year and was trained for *any* cadence, so it doesn't need a window-derived count or an out-of-distribution warning. `agrifm` is a Video Swin model that encodes only frame **order** (no calendar date) and was trained on fixed-length intra-season stacks, so changing the frame count would change its learned temporal receptive field. Both therefore stay on a fixed `N` (tune via their `_FRAMES` env var).
+    `anysat` injects each frame's real day-of-year and was trained for *any* cadence, so it doesn't need a window-derived count or an out-of-distribution warning. `agrifm` is a Video Swin model that encodes only frame **order** (no calendar date); it was pretrained on 3–32 frames per sequence. Both stay on a fixed `N` for provider fetches (tune via their `_FRAMES` env var); your own `TCHW` input keeps its `T`.
 
 ---
 

@@ -30,7 +30,7 @@
 | Default collection    | `COPERNICUS/S2_HARMONIZED` (S2 L1C, as Galileo was pretrained); S2 L2A is accepted with a `ProductShiftWarning` |
 | Default bands (order) | `B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12` (10-band)                                              |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`                              |
-| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw DN `0..10000` |
+| `input_chw`           | `CHW` (`C=10`, one frame, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw DN `0..10000` |
 | Side inputs           | **required** `months` `[1,T]` — derived from frame-bin midpoints, or forced via `RS_EMBED_GALILEO_MONTH` |
 
 `T` is window-adaptive by default (see [Temporal Sampling](#temporal-sampling)); pin it manually with `RS_EMBED_GALILEO_FRAMES` or `n_frames=`. `image_size % patch_size == 0` is a hard constraint — see [Preprocessing Pipeline](#preprocessing-pipeline).

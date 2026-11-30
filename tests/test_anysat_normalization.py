@@ -31,7 +31,7 @@ _FIXED_STATS = {
 
 def test_default_normalization_is_global_l2a_stats(monkeypatch):
     monkeypatch.delenv("RS_EMBED_ANYSAT_NORM", raising=False)
-    cfg = an._resolve_anysat_runtime_config(model_config=None, default_frames=8)
+    cfg = an._resolve_anysat_runtime_config(model_config=None)
     assert cfg["norm_mode"] == "global_l2a_stats"
     assert an.AnySatEmbedder().describe()["defaults"]["normalization"] == "global_l2a_stats"
 
@@ -66,3 +66,16 @@ def test_fixed_stats_reject_wrong_channel_count():
 def test_unknown_mode_lists_choices():
     with pytest.raises(ModelError, match="global_l2a_stats, treesatai_stats"):
         an._normalize_series(np.zeros((1, 10, 4, 4), dtype=np.float32), mode="dataset_stats")
+
+
+def test_a_single_image_is_one_frame_and_a_series_keeps_its_length():
+    """Shared by galileo/anysat/agrifm: frames are never repeated or truncated."""
+    from rs_embed.tools.normalization import coerce_input_to_tchw
+
+    chw = np.full((10, 4, 4), 20000.0, dtype=np.float32)
+    out = coerce_input_to_tchw(chw, expected_channels=10, model_name="m")
+    assert out.shape == (1, 10, 4, 4) and float(out.max()) == 10000.0  # clipped
+    series = np.ones((5, 10, 4, 4), dtype=np.float32)
+    assert coerce_input_to_tchw(series, expected_channels=10, model_name="m").shape[0] == 5
+    with pytest.raises(ModelError, match="C=10"):
+        coerce_input_to_tchw(np.ones((3, 4, 4)), expected_channels=10, model_name="m")

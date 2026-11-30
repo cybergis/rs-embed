@@ -1,4 +1,5 @@
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -70,7 +71,8 @@ def test_resolve_agrifm_ckpt_uses_default_auto_download(monkeypatch):
     assert seen["min_bytes"] == ag._AGRIFM_DEFAULT_MIN_BYTES
 
 
-def test_agrifm_chw_repeat_to_t_warns_and_records_meta(monkeypatch):
+def test_agrifm_single_image_is_one_frame(monkeypatch):
+    """Upstream AgriFM feeds single-date data as T=1; the image is not repeated."""
     _clear_agrifm_env(monkeypatch)
     monkeypatch.setenv("RS_EMBED_AGRIFM_FRAMES", "4")
     monkeypatch.setattr(ag, "_resolve_ckpt_path", lambda: "/tmp/fake_agrifm.pth")
@@ -89,7 +91,15 @@ def test_agrifm_chw_repeat_to_t_warns_and_records_meta(monkeypatch):
     monkeypatch.setattr(inspection, "maybe_inspect_chw", lambda *args, **kwargs: None)
     monkeypatch.setattr(inspection, "checks_should_raise", lambda sensor: False)
 
-    with pytest.warns(UserWarning, match="repeating it to T=4"):
+    seen = {}
+
+    def _forward(model, x_tchw, *, device):
+        seen["T"] = int(x_tchw.shape[0])
+        return np.ones((2, 3, 3), dtype=np.float32), {"feature_shape": (1, 2, 3, 3)}
+
+    monkeypatch.setattr(ag, "_agrifm_forward_grid", _forward)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         emb = ag.AgriFMEmbedder().get_embedding(
             spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=128),
             temporal=TemporalSpec.range("2020-06-01", "2020-08-31"),
@@ -99,7 +109,8 @@ def test_agrifm_chw_repeat_to_t_warns_and_records_meta(monkeypatch):
             input_chw=np.ones((10, 8, 8), dtype=np.float32),
         )
 
-    assert emb.meta["input_mode"] == "chw_repeated_to_t"
+    assert seen["T"] == 1  # RS_EMBED_AGRIFM_FRAMES=4 only sets the frames fetched
+    assert emb.meta["input_mode"] == "chw_single_frame"
     assert emb.meta["input_original_frames"] == 1
-    assert emb.meta["input_repeated_to_t"] is True
-    assert emb.meta["input_frames"] == 4
+    assert emb.meta["input_frames"] == 1
+    assert "input_repeated_to_t" not in emb.meta

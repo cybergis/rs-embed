@@ -10,11 +10,11 @@
 | Training alignment   | High when `n_frames`, normalization, and checkpoint version are fixed |
 
 !!! success "AgriFM In 30 Seconds"
-    AgriFM is a Video-Swin-style temporal backbone trained on Sentinel-2 time series for agricultural/crop targets, and in `rs-embed` it fits best when you want a fixed-length multi-frame S2 stack turned into a pooled vector or a model feature-map grid.
+    AgriFM is a Video-Swin-style temporal backbone trained on Sentinel-2 time series for agricultural/crop targets, and in `rs-embed` it fits best when you want a multi-frame S2 stack turned into a pooled vector or a model feature-map grid.
 
     In `rs-embed`, its most important characteristics are:
 
-    - fixed-`T`-frame stack with silent `CHW -> T` repeat behavior for single-frame inputs: see [Input Contract](#input-contract)
+    - provider fetches use `RS_EMBED_AGRIFM_FRAMES` (default 8) frames; your own `TCHW` keeps its `T` and a `CHW` image is one frame: see [Input Contract](#input-contract)
     - crop-oriented AgriFM S2 normalization statistics (`agrifm_stats`) as the default path: see [Environment Variables / Tuning Knobs](#environment-variables-tuning-knobs)
     - model feature-grid output `(D,H,W)` rather than a ViT patch-token reshape: see [Output Semantics](#output-semantics)
 
@@ -29,7 +29,7 @@
 | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                      |
 | Default bands (order) | `B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12` (10-band; 10 m bands first, AgriFM's own order) |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`              |
-| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw SR `0..10000`, channels in the band order above |
+| `input_chw`           | `CHW` (`C=10`, one frame, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw SR `0..10000`, channels in the band order above |
 | Side inputs           | none (adapter builds the `T`-frame stack from provider fetch)                      |
 
 `T` is controlled by `RS_EMBED_AGRIFM_FRAMES` (default `8`). Values are clipped to raw S2 SR range `0..10000` before normalization.
@@ -57,8 +57,8 @@ flowchart LR
 flowchart LR
     subgraph Input
         F["S2 10-band"] --> T{Temporal?}
-        T -- "multi-frame TCHW" --> USE["Use as-is\n(trim/pad to T)"]
-        T -- "single-frame CHW" --> REP["Repeat to\nT frames"]
+        T -- "multi-frame TCHW" --> USE["Use as-is\n(its own T)"]
+        T -- "single-frame CHW" --> REP["One frame\n(T=1)"]
     end
     subgraph "Video-Swin Backbone"
         USE --> VS["Video-Swin\nencoder"]
@@ -141,6 +141,6 @@ export RS_EMBED_AGRIFM_NORM=agrifm_stats
 
 ## Reference
 
-- Single-frame `CHW` input is silently repeated to `T` identical frames — this runs but does not represent real temporal variation.
+- Single-frame `CHW` input is embedded as one frame (`T=1`), as upstream AgriFM takes single-date data; its patch embedding zero-pads time to a multiple of 4, and pretraining used 3–32 frames, so prefer real `TCHW` input.
 - Output is a Video-Swin feature-map grid, not ViT patch tokens — the spatial dimensions are backbone-dependent, not `image_size / patch_size`.
 - The default normalization (`agrifm_stats`) uses crop-oriented statistics; `unit_scale` may be more appropriate for non-agricultural scenes.

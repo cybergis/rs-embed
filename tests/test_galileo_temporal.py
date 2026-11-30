@@ -312,8 +312,9 @@ def test_month_override_is_recorded_next_to_the_declared_dates(monkeypatch):
     assert meta["frame_dates"] == ["2022-01-05", "2022-03-10"]
 
 
-def test_one_declared_date_repeated_into_a_long_series_is_one_acquisition(monkeypatch):
-    image = _series(1)[0]  # CHW, repeated to the configured frame count
+def test_a_single_image_is_one_frame(monkeypatch):
+    """Upstream Galileo feeds a single image as T=1; it is not repeated to a series."""
+    image = _series(1)[0]  # CHW
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         meta, months = _embed(
@@ -322,6 +323,8 @@ def test_one_declared_date_repeated_into_a_long_series_is_one_acquisition(monkey
             TemporalSpec.at("2022-04-03"),
             model_config={"temporal_mode": "multi", "n_frames": 16},
         )
-    assert meta["n_frames"] == 16 and months == [3] * 16
-    assert "frame_count_out_of_range" not in meta
-    assert meta["temporal_mode"] == "single"  # a single acquisition, copied
+    assert meta["n_frames"] == 1 and months == [3]
+    assert meta["temporal_mode"] == "single"
+    # with only a window the image is still one frame, dated at the window midpoint
+    meta, months = _embed(monkeypatch, image, TemporalSpec.range("2022-06-01", "2022-09-01"))
+    assert meta["n_frames"] == 1 and meta["frame_dates"] == ["2022-07-17"]

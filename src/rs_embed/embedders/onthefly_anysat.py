@@ -239,7 +239,6 @@ def _resolve_anysat_frames(default_frames: int) -> int:
 def _resolve_anysat_runtime_config(
     *,
     model_config: dict[str, Any] | None,
-    default_frames: int,
 ) -> dict[str, Any]:
     model_size_v = model_config_value(model_config, "variant")
     if model_size_v is None:
@@ -274,8 +273,6 @@ def _resolve_anysat_runtime_config(
             f"AnySat image_size ({image_size}) must be divisible by patch_size ({patch_size})."
         )
 
-    n_frames = _resolve_anysat_frames(default_frames)
-
     norm_mode = os.environ.get("RS_EMBED_ANYSAT_NORM", _DEFAULT_NORM_MODE).strip()
 
     grid_feature_mode_v = model_config_value(model_config, "grid_feature_mode")
@@ -309,7 +306,6 @@ def _resolve_anysat_runtime_config(
         "image_size": int(image_size),
         "patch_size": int(patch_size),
         "patch_size_m": _ANYSAT_S2_RES_M * int(patch_size),
-        "n_frames": int(n_frames),
         "norm_mode": norm_mode,
         "grid_feature_mode": grid_feature_mode,
         "pooled_source": pooled_source,
@@ -749,9 +745,7 @@ class AnySatEmbedder(EmbedderBase):
         geo_roi = geo_roi_from_meta(fetch_meta)
         runtime_cfg = _resolve_anysat_runtime_config(
             model_config=model_config,
-            default_frames=self.DEFAULT_FRAMES,
         )
-        n_frames = int(runtime_cfg["n_frames"])
         plan = self.plan_frames(t, model_config)
         model_size = str(runtime_cfg["model_size"])
         flash_attn = bool(runtime_cfg["flash_attn"])
@@ -772,20 +766,12 @@ class AnySatEmbedder(EmbedderBase):
                 sensor=ss,
                 n_frames=plan.n_frames,
             )
-            source_frames = int(raw_tchw.shape[0])
         else:
-            # Preserve a provided time series' own T (the prefetch may have
-            # fetched a different frame count than the runtime config): the
-            # date encodings below follow raw_tchw.shape[0], so truncating to
-            # n_frames here would misalign frames against their dates.
-            raw = np.asarray(input_chw)
-            source_frames = int(raw.shape[0]) if raw.ndim == 4 else 1
-            raw_tchw = _coerce_input_to_tchw(
-                input_chw,
-                expected_channels=10,
-                n_frames=source_frames if raw.ndim == 4 else n_frames,
-                model_name="anysat",
-            )
+            # A provided series keeps its own T (its dates follow its frames); a
+            # single CHW image is one frame with one date, as upstream AnySat
+            # feeds single images.
+            raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="anysat")
+        source_frames = int(raw_tchw.shape[0])
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
@@ -794,14 +780,10 @@ class AnySatEmbedder(EmbedderBase):
             n_distinct=count_distinct_frames(raw_tchw),
         )
 
-        # Date the frames the input holds; a single frame repeated into a series
-        # keeps its one date on every copy.
         timeline = resolve_frame_timeline(
             t, n_frames=source_frames, regime=self._temporal_regime, bins=plan.bins
         )
         timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="AnySat")
-        if source_frames != int(raw_tchw.shape[0]):
-            timeline = timeline.repeated(int(raw_tchw.shape[0]))
         doy0_values = _doy0_from_dates(timeline.dates)
 
         model, lmeta, dev = _load_anysat(
@@ -933,9 +915,7 @@ class AnySatEmbedder(EmbedderBase):
         ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
         # Validate the runtime config before fetching anything.
-        _resolve_anysat_runtime_config(
-            model_config=model_config, default_frames=self.DEFAULT_FRAMES
-        )
+        _resolve_anysat_runtime_config(model_config=model_config)
         plan = self.plan_frames(t, model_config)
 
         # Square-fetch each ROI, then re-feed get_embedding with the ROI window so

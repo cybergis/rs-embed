@@ -232,14 +232,6 @@ class FrameTimeline:
         """Timeline of the frames kept at *indices* (frames dropped together with their dates)."""
         return FrameTimeline(tuple(self.dates[int(i)] for i in indices), self.source)
 
-    def repeated(self, n_frames: int) -> FrameTimeline:
-        """Timeline of a single frame duplicated into an *n_frames* series."""
-        if len(self.dates) != 1:
-            raise ModelError(
-                f"Only a single-frame timeline can be repeated, got {len(self.dates)} frames."
-            )
-        return FrameTimeline(self.dates * max(1, int(n_frames)), self.source)
-
     def meta(self) -> dict[str, Any]:
         """JSON-friendly embedding meta: ``frame_dates`` and ``frame_dates_source``."""
         return {"frame_dates": list(self.dates), "frame_dates_source": self.source}

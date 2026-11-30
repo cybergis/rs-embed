@@ -33,7 +33,7 @@ This section only matters for adapters that construct multi-frame inputs from on
 
 Shared behavior for current multi-frame adapters (`agrifm`, `anysat`, `galileo`):
 
-All three split `TemporalSpec.range(start, end)` into `T` equal end-exclusive sub-windows and composite each sub-window into one frame. If a sub-window has no valid observation, the provider path reuses a fallback composite so frame count stays stable. The runtime always enforces exactly `T` frames; for user-provided inputs that means `CHW` is repeated to `T` and `TCHW` is padded or truncated to `T`. Frame compositing follows `SensorSpec.composite`, with `median` as the default and `mosaic` as the main alternative.
+All three split `TemporalSpec.range(start, end)` into `T` equal end-exclusive sub-windows and composite each sub-window into one frame. If a sub-window has no valid observation, the provider path reuses a fallback composite so frame count stays stable. User-provided inputs keep their own frame count: a `TCHW` series is used as given and a `CHW` image is one frame (`T=1`), as the upstream models take single images. Frame compositing follows `SensorSpec.composite`, with `median` as the default and `mosaic` as the main alternative.
 
 Per-model temporal packaging:
 

@@ -897,30 +897,17 @@ class GalileoEmbedder(EmbedderBase):
                 sensor=ss,
                 n_frames=plan.n_frames,
             )
-            source_frames = int(raw_tchw.shape[0])
         else:
-            # Preserve a provided time series' own T; repeat a single CHW to the
-            # frame count Galileo samples from the window (declared dates aside).
-            raw = np.asarray(input_chw)
-            source_frames = int(raw.shape[0]) if raw.ndim == 4 else 1
-            raw_tchw = _coerce_input_to_tchw(
-                input_chw,
-                expected_channels=10,
-                n_frames=(
-                    source_frames if raw.ndim == 4 else self.sample_frames(t, model_config).n_frames
-                ),
-                model_name="galileo",
-            )
+            # A provided series keeps its own T; a single CHW image is one frame
+            # (T=1), as upstream Galileo feeds single images.
+            raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="galileo")
+        source_frames = int(raw_tchw.shape[0])
 
-        # Date the frames the input holds; a single frame repeated into a series
-        # keeps its one date on every copy.
         timeline = resolve_frame_timeline(
             t, n_frames=source_frames, regime=self._temporal_regime, bins=plan.bins
         )
         timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="Galileo")
         sampling_meta = frame_sampling_meta(timeline, plan.meta)
-        if source_frames != int(raw_tchw.shape[0]):
-            timeline = timeline.repeated(int(raw_tchw.shape[0]))
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
