@@ -240,18 +240,16 @@ def test_frame_dates_travel_with_the_data():
     assert emb.meta["temporal"] == t
 
 
-def test_provider_entry_points_refuse_frame_dates():
-    from rs_embed import get_embedding, get_embeddings_batch, inspect_provider_patch
+def test_provider_entry_points_take_declared_dates(monkeypatch):
+    """Provider fetches accept TemporalSpec.at; a raw patch is one composite, so one date."""
+    from rs_embed import inspect_provider_patch
     from rs_embed.core.specs import SensorSpec
 
-    t = TemporalSpec.at("2022-04-03")
-    with pytest.raises(SpecError, match="only for user-provided data"):
-        get_embedding("mock_from_data", spatial=_POINT, temporal=t)
-    with pytest.raises(SpecError, match="only for user-provided data"):
-        get_embeddings_batch("mock_from_data", spatials=[_POINT], temporal=t)
-    with pytest.raises(SpecError, match="only for user-provided data"):
+    monkeypatch.setattr("rs_embed.api.create_provider_for_backend", lambda *a, **k: object())
+    sensor = SensorSpec(collection=S2, bands=("B4",))
+    with pytest.raises(ModelError, match="declares 2 acquisition dates"):
         inspect_provider_patch(
-            spatial=_POINT, temporal=t, sensor=SensorSpec(collection=S2, bands=("B4",))
+            spatial=_POINT, temporal=TemporalSpec.at("2022-04-03", "2022-05-01"), sensor=sensor
         )
 
 

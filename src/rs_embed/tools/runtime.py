@@ -604,11 +604,15 @@ def embedder_fetch_semantics(embedder: Any) -> str:
     fetches), so cache and plan keys must include this fingerprint.
 
     - ``"custom:<Class>"`` — overrides ``fetch_input`` (own binning/band contract);
+    - ``"series:<Class>"`` — own frame sampling (overrides ``sample_frames``,
+      e.g. a frame count from the model's env), so its series is its own;
     - ``"multi:<n>"`` — spec-driven equal-division series (``[T,C,H,W]``);
     - ``"single"`` — whole-window composite (``[C,H,W]``, the generic default).
     """
     if _overrides_base_method(embedder, "fetch_input"):
         return f"custom:{type(embedder).__name__}"
+    if _overrides_base_method(embedder, "sample_frames"):
+        return f"series:{type(embedder).__name__}"
     spec = getattr(embedder, "input_spec", None)
     if spec is not None and str(getattr(spec, "temporal_mode", "single")) == "multi":
         return f"multi:{int(getattr(spec, 'n_frames', None) or 8)}"
@@ -625,20 +629,18 @@ def fetch_input_extras_from_model_config(
     embedder_cls: type,
     model_config: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Fetch-affecting ``fetch_input`` kwargs derived from *model_config*.
+    """``fetch_input`` kwargs that carry the request's *model_config*.
 
-    Forwarding these (e.g. ``temporal_mode``) makes every prefetch path fetch
-    the SAME input as the direct ``get_embedding`` path; without it a user's
-    ``temporal_mode="single"`` silently became the env/auto default.
+    An embedder whose fetch depends on its config (frame count, temporal
+    mode, ...) receives the whole ``model_config``, so every prefetch path
+    fetches the same frames as the direct ``get_embedding`` path
+    (``EmbedderBase.plan_frames``).
     """
-    extras: dict[str, Any] = {}
     if model_config and _embedder_method_accepts_parameter(
-        embedder_cls, "fetch_input", "temporal_mode"
+        embedder_cls, "fetch_input", "model_config"
     ):
-        tm = model_config.get("temporal_mode")
-        if tm is not None:
-            extras["temporal_mode"] = tm
-    return extras
+        return {"model_config": model_config}
+    return {}
 
 
 def fetch_embedder_input(

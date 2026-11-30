@@ -26,8 +26,9 @@ from rs_embed.tools.serialization import input_cache_key, sensor_cache_key
 
 def test_fetch_semantics_classification():
     assert fetch_semantics_for_model("olmoearth").startswith("custom:")
-    assert fetch_semantics_for_model("agrifm") == "multi:8"
-    assert fetch_semantics_for_model("anysat") == "multi:8"
+    # own frame sampling (RS_EMBED_*_FRAMES): never shares another model's series
+    assert fetch_semantics_for_model("agrifm") == "series:AgriFMEmbedder"
+    assert fetch_semantics_for_model("anysat") == "series:AnySatEmbedder"
     assert fetch_semantics_for_model("clay") == "single"
     assert fetch_semantics_for_model("terramind") == "single"
 
@@ -83,6 +84,7 @@ class _FakeProvider:
         self.rng = np.random.default_rng(0)
         self.n_single = 0
         self.n_multi = 0
+        self.multi_calls: list[dict] = []
 
     def ensure_ready(self):
         return None
@@ -93,6 +95,7 @@ class _FakeProvider:
 
     def fetch_multiframe_collection_raw_tchw(self, *, bands=None, n_frames=8, **kw):
         self.n_multi += 1
+        self.multi_calls.append(kw)
         return (self.rng.random((n_frames, len(bands), 24, 24)) * 3000).astype(np.float32)
 
 
@@ -106,13 +109,13 @@ def fake_export(monkeypatch, tmp_path):
     monkeypatch.setattr(api_mod, "provider_factory_for_backend", lambda b: lambda: provider)
     monkeypatch.setattr(runtime_mod, "provider_factory_for_backend", lambda b: lambda: provider)
 
-    def _run(models: list[str]) -> dict[str, tuple[int, ...]]:
+    def _run(models: list[str], temporal: TemporalSpec | None = None) -> dict[str, tuple[int, ...]]:
         out_dir = tmp_path / "_".join(models)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             export_batch(
                 spatials=[PointBuffer(lon=121.5, lat=31.2, buffer_m=500)],
-                temporal=TemporalSpec.range("2019-06-01", "2019-08-31"),
+                temporal=temporal or TemporalSpec.range("2019-06-01", "2019-08-31"),
                 models=models,
                 target=ExportTarget.per_item(str(out_dir), names=["p0"]),
                 output=OutputSpec.pooled(),
@@ -145,13 +148,31 @@ def test_export_same_sensor_split_by_semantics(fake_export):
     assert provider.n_multi == 1 and provider.n_single == 1
 
 
-def test_export_same_semantics_still_dedups(fake_export):
-    """agrifm and anysat share sensor AND semantics -> one multi fetch total."""
+def test_export_models_with_their_own_frame_sampling_fetch_their_own_series(
+    fake_export, monkeypatch
+):
+    """agrifm and anysat share a sensor but each samples its own frames: a shared
+    fetch used to give anysat agrifm's 8 frames whatever RS_EMBED_ANYSAT_FRAMES said."""
+    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "4")
     run, provider = fake_export
     shapes = run(["agrifm", "anysat"])
-    assert provider.n_multi == 1 and provider.n_single == 0
-    # dedup: the shared input is stored once under the first model's key
-    assert any(s[:2] == (8, 10) for s in shapes.values())
+    assert provider.n_multi == 2 and provider.n_single == 0
+    assert shapes["agrifm"][:2] == (8, 10)
+    assert shapes["anysat"][:2] == (4, 10)
+
+
+def test_export_fetches_each_declared_date_as_its_own_frame(fake_export):
+    """export_batch with TemporalSpec.at: one frame per declared day, none back-filled."""
+    run, provider = fake_export
+    shapes = run(["anysat"], TemporalSpec.at("2019-06-03", "2019-07-15", "2019-08-20"))
+    assert shapes["anysat"][:2] == (3, 10)
+    (call,) = provider.multi_calls
+    assert call["bins"] == (
+        ("2019-06-03", "2019-06-04"),
+        ("2019-07-15", "2019-07-16"),
+        ("2019-08-20", "2019-08-21"),
+    )
+    assert (call["backfill"], call["cloudy_pct"]) == (False, None)
 
 
 def test_all_registered_models_have_a_semantics_fingerprint():
@@ -167,4 +188,4 @@ def test_all_registered_models_have_a_semantics_fingerprint():
         if getattr(cls, "_is_precomputed", False):
             continue
         sem = fetch_semantics_for_model(model_id)
-        assert sem == "single" or sem.startswith(("multi:", "custom:")), (model_id, sem)
+        assert sem == "single" or sem.startswith(("multi:", "custom:", "series:")), (model_id, sem)

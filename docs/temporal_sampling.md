@@ -33,13 +33,13 @@ How each model turns `TemporalSpec.range(start, end)` (length = `window_days`) i
 | Model | Per-frame time encoding | Training cadence | `auto` → `single` when | `multi` frame count | Max frames | Out-of-distribution (too-wide) handling |
 | ----- | ----------------------- | ---------------- | ---------------------- | ------------------- | ---------- | --------------------------------------- |
 | [`olmoearth`](models/olmoearth.md) | sequence position + month (0–11) | ~monthly | `window_days` ≤ ~30 (one 30-day bin) | fixed 30-day bins anchored at `start` | **12** | `window_days` > ~390 → equal-divide into 12 frames; `temporal_spacing_stretched=True` + `UserWarning` |
-| [`galileo`](models/galileo.md) | month-of-year (0–11) | ~monthly | `window_days` ≤ ~30 (one 30-day frame) | ~30-day frames anchored at `start` | **12** | `window_days` > ~390 → equal-divide into 12 frames; `temporal_spacing_stretched=True` + `UserWarning` |
+| [`galileo`](models/galileo.md) | month-of-year (0–11) | ~monthly | `window_days` ≤ ~30 (one 30-day frame) | one frame per ~30-day bin, as equal sub-windows of the range | **12** | `window_days` > ~390 → equal-divide into 12 frames; `temporal_spacing_stretched=True` + `UserWarning` |
 | [`prithvi`](models/prithvi.md) | (year, day-of-year) | 1–6 month gaps (≈28–184 days) | `window_days` < ~56 (i.e. `window_days // 28 < 2`) | `T = clamp(window_days // 28, 1, 4)`, equal bins | **4** | window beyond ~2 yr → frame gap > 184 days; `temporal_spacing_out_of_range=True` + `UserWarning` |
 | [`anysat`](models/anysat.md) | day-of-year (0–364) | dense (S2 revisit) | — (no `auto`; always multi) | fixed `N` equal frames (`RS_EMBED_ANYSAT_FRAMES`, default 8) | — | none — date-aware and cadence-agnostic by design |
 | [`agrifm`](models/agrifm.md) | none (frame order only) | dense intra-season | — (no `auto`; always multi) | fixed `N` equal frames (`RS_EMBED_AGRIFM_FRAMES`, default 8) | — | n/a — no calendar encoding, only frame order |
 
 !!! note "Why `anysat` and `agrifm` keep a fixed frame count"
-    `anysat` injects each frame's real day-of-year and was trained for *any* cadence, so it doesn't need a window-derived count or an out-of-distribution warning. `agrifm` is a Video Swin model that encodes only frame **order** (no calendar date) and was trained on fixed-length intra-season stacks, so changing the frame count would change its learned temporal receptive field. Both therefore stay on a fixed `N` (tune via their `_FRAMES` env var).
+    `anysat` injects each frame's real day-of-year and was trained for *any* cadence, so it doesn't need a window-derived count or an out-of-distribution warning. `agrifm` is a Video Swin model that encodes only frame **order** (no calendar date); it was pretrained on 3–32 frames per sequence. Both stay on a fixed `N` for provider fetches (tune via their `_FRAMES` env var); your own `TCHW` input keeps its `T`.
 
 ---
 
@@ -95,7 +95,17 @@ One case puts ordering in your hands: if you bypass fetching and pass your own a
 Each time-encoding model stamps every frame with a date (the "Per-frame time encoding" column above). They all take it from one place, `rs_embed.tools.temporal.resolve_frame_timeline`, and record it as `meta["frame_dates"]` with `meta["frame_dates_source"]`:
 
 - `"window"`: derived from the window. Each frame is dated at the midpoint of its sub-window (`olmoearth`: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.
-- `"acquisition"`: the dates declared for your own imagery with `TemporalSpec.at(...)` (see [Bring Your Own Data](user_data.md)). Provider fetches do not accept them yet.
+- `"acquisition"`: the dates declared with `TemporalSpec.at(...)`, for your own imagery (see [Bring Your Own Data](user_data.md)) or for a provider fetch.
+
+### Fetching declared dates
+
+With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the frames, whatever the model's own sampling: window sampling options (`temporal_mode`, `n_frames`, `max_frames`, `RS_EMBED_*_FRAMES`) do not apply to them, though invalid values still raise:
+
+- each date is fetched as its own **UTC day** `[d, d+1)` (GEE filters on `system:time_start`, so this is the date in Sentinel-2 product names); scenes of that day are composited with `SensorSpec.composite`;
+- the scene-level `cloudy_pct` filter is **skipped**, since you chose the scene and its tile-wide cloud cover says little about your ROI. rs-embed applies **no cloud mask**, so a cloudy scene goes to the model as it is;
+- a date without imagery over the ROI raises an error naming it; it is never back-filled from other dates. Where that day's scene covers only part of the ROI, the rest is `fill_value`, as in any composite;
+- a model that embeds one image (`clay`, `dofa`, `remoteclip`, ...) takes exactly one date;
+- precomputed models (`tessera`, `gse`, `copernicus`) look embeddings up by year and refuse declared dates.
 
 Declared dates are compared with the model's pretraining regime: more frames than it saw (`meta["frame_count_out_of_range"]`) or, for `prithvi`, frames further apart than 184 days (`meta["temporal_spacing_out_of_range"]`) emit a `UserWarning` but are not refused. Their meta reports `temporal_sampling: "acquisition"` instead of the window's sampling plan, and a declared frame a model leaves out (`prithvi`: identical to an earlier frame; `olmoearth`: no valid pixels) is listed in `meta["dropped_frame_dates"]` with a `UserWarning`.
 

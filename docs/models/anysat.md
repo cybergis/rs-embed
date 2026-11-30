@@ -31,7 +31,7 @@
 | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                      |
 | Default bands (order) | `B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12` (10-band)                              |
 | Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0` |
-| `input_chw`           | `CHW` (`C=10`, repeated to `T`) **or** `TCHW` (`C=10`, padded/truncated to exact `T`); raw SR `0..10000` |
+| `input_chw`           | `CHW` (`C=10`, one frame with one date, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw SR `0..10000` |
 | Side inputs           | **required** `s2_dates` `[1,T]` — auto-derived from per-frame midpoint DOY         |
 
 `T` is controlled by `RS_EMBED_ANYSAT_FRAMES` (default `8`). AnySat's S2 branch assumes 10 m pixels: at another `scale_m` it reads the input at the wrong pixel spacing, and nothing warns about it.
@@ -174,4 +174,4 @@ export RS_EMBED_ANYSAT_IMG=24
 
 - `patch_size` is in pixels; the resize target must be divisible by it — otherwise the call raises immediately.
 - The default grid output uses `dense` (sub-patch resolution), which differs from most other models' patch-level grids.
-- Single-frame `CHW` input is silently repeated to `T` frames — this is valid but produces a different temporal signal than actual multi-frame data.
+- Single-frame `CHW` input is embedded as one frame (`T=1`), as upstream AnySat embeds single-date S2; it carries no temporal signal.

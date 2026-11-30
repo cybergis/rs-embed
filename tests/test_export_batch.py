@@ -2840,7 +2840,7 @@ def test_export_batch_multiframe_prefetch_accepts_tchw_inputs(tmp_path, monkeypa
         lambda provider, **kwargs: np.stack(
             [
                 np.full((3, 6, 6), fill_value=float(t + 1), dtype=np.float32)
-                for t in range(int(kwargs["n_frames"]))
+                for t in range(len(kwargs["bins"]))
             ],
             axis=0,
         ),

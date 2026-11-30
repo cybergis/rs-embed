@@ -66,8 +66,9 @@ class EmbedderCapabilities:
     fetch_meta : bool
         ``get_embedding()`` accepts ``fetch_meta`` (e.g. the fetch-square
         ``roi_window_geo`` crop window).
-    fetch_temporal_mode : bool
-        ``fetch_input()`` accepts a ``temporal_mode`` override.
+    fetch_model_config : bool
+        ``fetch_input()`` accepts the request's ``model_config``, so a prefetch
+        fetches the same frames as ``get_embedding()``.
     batch_fetch_metas : bool
         ``get_embeddings_batch_from_inputs()`` accepts per-item
         ``fetch_metas``.
@@ -81,7 +82,7 @@ class EmbedderCapabilities:
 
     input_chw: bool = False
     fetch_meta: bool = False
-    fetch_temporal_mode: bool = False
+    fetch_model_config: bool = False
     batch_fetch_metas: bool = False
     model_config_single: bool = False
     model_config_batch: bool = False
@@ -97,7 +98,7 @@ CAPABILITY_FIELD_BY_METHOD_PARAM: dict[tuple[str, str], str] = {
     ("get_embeddings_batch", "model_config"): "model_config_batch",
     ("get_embeddings_batch_from_inputs", "model_config"): "model_config_batch_inputs",
     ("get_embeddings_batch_from_inputs", "fetch_metas"): "batch_fetch_metas",
-    ("fetch_input", "temporal_mode"): "fetch_temporal_mode",
+    ("fetch_input", "model_config"): "fetch_model_config",
 }
 
 

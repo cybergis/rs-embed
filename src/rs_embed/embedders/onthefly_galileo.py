@@ -55,8 +55,11 @@ from ..tools.shape import (
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
 from ..tools.temporal import (
+    FramePlan,
     TemporalRegime,
     check_frame_timeline,
+    equal_frame_plan,
+    fixed_or_equal_bins,
     frame_sampling_meta,
     resolve_frame_timeline,
 )
@@ -153,13 +156,13 @@ def _fetch_s2_10_raw_tchw(
     temporal: TemporalSpec,
     *,
     sensor: SensorSpec,
-    n_frames: int = 8,
+    bins: tuple[tuple[str, str], ...],
 ) -> np.ndarray:
     raw = _fetch_multiframe_patch_raw_tchw(
         provider,
         spatial=spatial,
         temporal=temporal,
-        n_frames=int(n_frames),
+        bins=bins,
         **sensor_fetch_kwargs(sensor),
     )
     return np.clip(raw, 0.0, 10000.0).astype(np.float32)
@@ -258,8 +261,8 @@ def _month_override_sequence(month_value: int, *, n_frames: int) -> np.ndarray:
 #
 # Galileo pretrains on ~monthly composites and encodes month-of-year (0–11),
 # capped at 12 frames per sample. Instead of always splitting the window into a
-# fixed 8 frames, the frame count is derived from the window: ~30-day frames,
-# at most 12. Windows longer than that capacity are equal-divided into 12 frames
+# fixed 8 frames, the frame count is derived from the window: one frame per
+# ~30-day bin, at most 12, fetched as that many equal sub-windows of the window. Windows longer than that capacity are equal-divided into 12 frames
 # (so the whole window is covered, not just its first year) with a warning,
 # since the wider spacing falls outside Galileo's monthly training cadence.
 # ---------------------------------------------------------------------------
@@ -300,8 +303,6 @@ def _temporal_bins(t: TemporalSpec) -> tuple[tuple[tuple[str, str], ...], bool]:
     trailing time, so the whole window is covered (``stretched=True``); see
     :func:`rs_embed.tools.temporal.fixed_or_equal_bins`.
     """
-    from ..tools.temporal import fixed_or_equal_bins  # noqa: PLC0415
-
     return fixed_or_equal_bins(
         str(t.start), str(t.end), stride_days=_FRAME_STRIDE_DAYS, max_bins=_MAX_FRAMES
     )
@@ -336,46 +337,57 @@ def _explicit_n_frames(model_config: dict[str, Any] | None) -> int | None:
 
 
 def _temporal_sampling_meta(bins: tuple[tuple[str, str], ...], stretched: bool) -> dict[str, Any]:
-    """Pure metadata describing the temporal binning mode (no side effects)."""
-    meta: dict[str, Any] = {
-        "temporal_sampling": "equal_divided" if stretched else "fixed_stride",
+    """Pure metadata describing the fetched frames (no side effects).
+
+    The frames are an equal division of the window into as many frames as it
+    has monthly bins, so ``effective_stride_days`` is their actual spacing;
+    ``stretched`` flags windows beyond the 12-month capacity.
+    """
+    span = (date.fromisoformat(bins[-1][1]) - date.fromisoformat(bins[0][0])).days
+    return {
+        "temporal_sampling": "equal_divided",
         "temporal_spacing_stretched": bool(stretched),
+        "effective_stride_days": int(round(span / max(1, len(bins)))),
     }
-    if stretched and bins:
-        span = (date.fromisoformat(bins[-1][1]) - date.fromisoformat(bins[0][0])).days
-        meta["effective_stride_days"] = int(round(span / max(1, len(bins))))
-    return meta
 
 
-def _resolve_frame_plan(
-    model_config: dict[str, Any] | None, t: TemporalSpec
-) -> tuple[int, dict[str, Any]]:
-    """Resolve ``(n_frames, sampling_meta)`` for the requested window.
+def _galileo_frame_plan(model_config: dict[str, Any] | None, t: TemporalSpec) -> FramePlan:
+    """Galileo's frames for the window (see :meth:`GalileoEmbedder.sample_frames`).
 
     - ``temporal_mode`` ``single`` (or ``auto`` → single for a sub-month window)
-      → ``T=1``.
+      → the whole window as one frame.
     - explicit ``RS_EMBED_GALILEO_FRAMES`` / ``model_config['n_frames']`` → that
       fixed count (manual escape hatch; bypasses the adaptive monthly policy).
-    - otherwise → window-adaptive count from :func:`_temporal_bins` (≤12), with a
-      ``stretched`` flag for windows beyond the 12-month capacity.
+    - otherwise → as many frames as the window has monthly bins
+      (:func:`_temporal_bins`, ≤12), fetched as an equal division of the window,
+      with a ``stretched`` flag for windows beyond the 12-month capacity.
     """
     mode = _expand_auto_mode(_resolve_temporal_mode(model_config), t)
     if mode == "single":
-        return 1, {
-            "temporal_mode": "single",
-            "temporal_sampling": "single",
-            "temporal_spacing_stretched": False,
-        }
+        return FramePlan(
+            ((str(t.start), str(t.end)),),
+            {
+                "temporal_mode": "single",
+                "temporal_sampling": "single",
+                "temporal_spacing_stretched": False,
+            },
+        )
     explicit = _explicit_n_frames(model_config)
     if explicit is not None:
-        return explicit, {
-            "temporal_mode": "multi",
-            "temporal_sampling": "manual",
-            "temporal_spacing_stretched": False,
-        }
-    bins, stretched = _temporal_bins(t)
-    meta = {"temporal_mode": "multi", **_temporal_sampling_meta(bins, stretched)}
-    return len(bins), meta
+        return equal_frame_plan(
+            t,
+            explicit,
+            {
+                "temporal_mode": "multi",
+                "temporal_sampling": "manual",
+                "temporal_spacing_stretched": False,
+            },
+        )
+    monthly, stretched = _temporal_bins(t)
+    plan = equal_frame_plan(t, len(monthly))
+    return FramePlan(
+        plan.bins, {"temporal_mode": "multi", **_temporal_sampling_meta(plan.bins, stretched)}
+    )
 
 
 def _warn_stretched_sampling(sampling_meta: dict[str, Any]) -> None:
@@ -702,7 +714,7 @@ class GalileoEmbedder(EmbedderBase):
     capabilities = EmbedderCapabilities(
         input_chw=True,
         fetch_meta=True,
-        fetch_temporal_mode=True,
+        fetch_model_config=True,
         batch_fetch_metas=True,
         model_config_single=True,
         model_config_batch=True,
@@ -752,8 +764,9 @@ class GalileoEmbedder(EmbedderBase):
             "notes": [
                 "Loads Galileo Encoder from a vendored local runtime.",
                 "Defaults to Hugging Face model snapshots under nasaharvest/galileo/models/<size>/.",
-                "Frame count is window-adaptive (~30-day frames, max 12) mirroring Galileo's "
-                "monthly pretraining cadence; sub-month windows collapse to a single frame.",
+                "Frame count is window-adaptive (one frame per ~30-day bin, max 12, as equal "
+                "sub-windows) mirroring Galileo's monthly pretraining cadence; sub-month "
+                "windows collapse to a single frame.",
                 "Uses Sentinel-2 10 bands; pooled output averages visible Galileo tokens.",
             ],
         }
@@ -772,6 +785,12 @@ class GalileoEmbedder(EmbedderBase):
         )
         return max(1, min(int(n_items), v))
 
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """Monthly-adaptive frames (up to 12), mirroring Galileo's pretraining cadence."""
+        return _galileo_frame_plan(model_config, temporal)
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -779,16 +798,15 @@ class GalileoEmbedder(EmbedderBase):
         spatial: SpatialSpec,
         temporal: TemporalSpec | None,
         sensor: SensorSpec,
-        temporal_mode: str | None = None,
+        model_config: dict[str, Any] | None = None,
         square_input: bool = True,
     ) -> FetchResult | None:
         """Fetch a window-adaptive S2 time series as ``[T,C,H,W]``.
 
         Overrides the generic base prefetch (which would fetch a fixed frame
-        count) so the API/export prefetch path uses the same monthly-adaptive
-        frame count as :meth:`get_embedding`. ``model_config`` is not available
-        here, so the mode falls back to ``RS_EMBED_GALILEO_TEMPORAL_MODE`` /
-        ``"auto"`` and ``RS_EMBED_GALILEO_FRAMES`` for a manual override.
+        count) so the API/export prefetch path fetches the same frames as
+        :meth:`get_embedding`: both plan them with :meth:`plan_frames` from the
+        request's ``model_config``.
         """
         ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
@@ -801,21 +819,16 @@ class GalileoEmbedder(EmbedderBase):
         geo_roi = FULL_WINDOW
         if square_input:
             spatial, geo_roi = square_spatial(spatial)
-        if temporal_mode is not None:
-            # Honor an explicit mode by routing it through the same resolver.
-            cfg: dict[str, Any] | None = {"temporal_mode": _normalize_temporal_mode(temporal_mode)}
-        else:
-            cfg = None
-        n_frames, sampling_meta = _resolve_frame_plan(cfg, t)
-        _warn_stretched_sampling(sampling_meta)
+        plan = self.plan_frames(t, model_config)
+        _warn_stretched_sampling(plan.meta)
         raw_tchw = _fetch_s2_10_raw_tchw(
             provider,
             spatial,
             t,
             sensor=ss,
-            n_frames=n_frames,
+            bins=plan.bins,
         )
-        meta = {**dict(sampling_meta), **(roi_fetch_meta(geo_roi) or {})}
+        meta = {**plan.meta, **(roi_fetch_meta(geo_roi) or {})}
         return FetchResult(data=raw_tchw, meta=meta)
 
     def get_embedding(
@@ -863,40 +876,37 @@ class GalileoEmbedder(EmbedderBase):
         }
         month_override = os.environ.get("RS_EMBED_GALILEO_MONTH")
 
-        # Window-adaptive frame count (~30-day frames, max 12), mirroring Galileo's
-        # monthly pretraining cadence. See _resolve_frame_plan / _temporal_bins.
-        n_frames, sampling_meta = _resolve_frame_plan(model_config, t)
+        # Window-adaptive frames (~monthly, max 12), mirroring Galileo's monthly
+        # pretraining cadence. See sample_frames.
+        plan = self.plan_frames(t, model_config)
 
         if input_chw is None:
             provider = self._get_provider(backend)
-            _warn_stretched_sampling(sampling_meta)  # warn only when we actually fetch
+            _warn_stretched_sampling(plan.meta)  # warn only when we actually fetch
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
             raw_tchw = _fetch_s2_10_raw_tchw(
                 provider,
                 spatial,
                 t,
                 sensor=ss,
-                n_frames=n_frames,
+                bins=plan.bins,
             )
-            source_frames = int(raw_tchw.shape[0])
         else:
-            # Preserve a provided time series' own T; repeat a single CHW to the plan.
-            raw = np.asarray(input_chw)
-            source_frames = int(raw.shape[0]) if raw.ndim == 4 else 1
-            raw_tchw = _coerce_input_to_tchw(
-                input_chw,
-                expected_channels=10,
-                n_frames=source_frames if raw.ndim == 4 else n_frames,
-                model_name="galileo",
-            )
+            # A provided series keeps its own T; a single CHW image is one frame
+            # (T=1), as upstream Galileo feeds single images.
+            raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="galileo")
+        source_frames = int(raw_tchw.shape[0])
 
-        # Date the frames the input holds; a single frame repeated into a series
-        # keeps its one date on every copy.
-        timeline = resolve_frame_timeline(t, n_frames=source_frames, regime=self._temporal_regime)
+        timeline = resolve_frame_timeline(
+            t, n_frames=source_frames, regime=self._temporal_regime, bins=plan.bins
+        )
         timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="Galileo")
-        sampling_meta = frame_sampling_meta(timeline, sampling_meta)
-        if source_frames != int(raw_tchw.shape[0]):
-            timeline = timeline.repeated(int(raw_tchw.shape[0]))
+        # The window's sampling plan describes the input only when the input is
+        # that plan's frames (a provider fetch); a provided image or series of
+        # another length reports just its own frame count (temporal_mode below).
+        sampling_meta = frame_sampling_meta(
+            timeline, plan.meta if source_frames == plan.n_frames else {}
+        )
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
@@ -1028,9 +1038,9 @@ class GalileoEmbedder(EmbedderBase):
         t = temporal_to_range(temporal)
         ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
-        # Window-adaptive frame count shared by all points (same window); warn once.
-        n_frames, sampling_meta = _resolve_frame_plan(model_config, t)
-        _warn_stretched_sampling(sampling_meta)
+        # Frames shared by all points (same window); warn once.
+        plan = self.plan_frames(t, model_config)
+        _warn_stretched_sampling(plan.meta)
 
         # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
         # the output is cropped back. square_fetch_batch handles square + parallel.
@@ -1041,7 +1051,7 @@ class GalileoEmbedder(EmbedderBase):
                 sq,
                 t,
                 sensor=ss,
-                n_frames=n_frames,
+                bins=plan.bins,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

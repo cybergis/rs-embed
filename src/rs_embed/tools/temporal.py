@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
@@ -136,6 +136,48 @@ def temporal_frame_midpoints(temporal: TemporalSpec, n_frames: int) -> tuple[str
 
 
 # ---------------------------------------------------------------------------
+# Which frames a model fetches
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FramePlan:
+    """The sub-windows a model fetches, one per frame, in time order.
+
+    Built once per request by ``EmbedderBase.plan_frames``; the provider fetch,
+    every prefetch path and the frame dates all read the same plan. ``meta``
+    describes how the frames were chosen (``temporal_mode``,
+    ``temporal_sampling``, ...) for the embedding meta.
+    """
+
+    bins: tuple[tuple[str, str], ...]
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def n_frames(self) -> int:
+        return len(self.bins)
+
+
+def declared_frame_plan(temporal: TemporalSpec) -> FramePlan:
+    """One one-day bin ``[d, d+1)`` per declared acquisition date (``TemporalSpec.at``)."""
+    if temporal.dates is None:
+        raise ModelError("declared_frame_plan needs TemporalSpec.at(...) dates.")
+    bins = tuple(
+        (d, (date.fromisoformat(d) + timedelta(days=1)).isoformat()) for d in temporal.dates
+    )
+    mode = "multi" if len(bins) > 1 else "single"
+    return FramePlan(bins, {"temporal_mode": mode, "temporal_sampling": "acquisition"})
+
+
+def equal_frame_plan(
+    temporal: TemporalSpec, n_frames: int, meta: dict[str, Any] | None = None
+) -> FramePlan:
+    """*temporal*'s window split into *n_frames* equal bins (:func:`split_date_range`)."""
+    start, end = temporal_to_start_end(temporal)
+    return FramePlan(split_date_range(start, end, n_frames), dict(meta or {}))
+
+
+# ---------------------------------------------------------------------------
 # Per-frame dates of time-encoding models
 # ---------------------------------------------------------------------------
 
@@ -189,14 +231,6 @@ class FrameTimeline:
     def take(self, indices: Sequence[int]) -> FrameTimeline:
         """Timeline of the frames kept at *indices* (frames dropped together with their dates)."""
         return FrameTimeline(tuple(self.dates[int(i)] for i in indices), self.source)
-
-    def repeated(self, n_frames: int) -> FrameTimeline:
-        """Timeline of a single frame duplicated into an *n_frames* series."""
-        if len(self.dates) != 1:
-            raise ModelError(
-                f"Only a single-frame timeline can be repeated, got {len(self.dates)} frames."
-            )
-        return FrameTimeline(self.dates * max(1, int(n_frames)), self.source)
 
     def meta(self) -> dict[str, Any]:
         """JSON-friendly embedding meta: ``frame_dates`` and ``frame_dates_source``."""

@@ -11,7 +11,8 @@ from ..core.specs import ModelInputSpec, OutputSpec, SensorSpec, SpatialSpec, Te
 from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
 from ..tools.spatial import FULL_WINDOW, square_spatial
-from ..tools.temporal import TemporalRegime
+from ..tools.temporal import FramePlan, TemporalRegime, declared_frame_plan, equal_frame_plan
+from .meta import temporal_to_range
 from .shared import require_sensor_bands
 
 
@@ -60,6 +61,9 @@ class EmbedderBase:
     # encodings derived from ``spatial``); requests without a spatial (such as
     # ungeoreferenced user-provided data) must be refused, never fabricated.
     _requires_georef: bool = False
+    # Serves precomputed embeddings (looked up by year) instead of running an
+    # encoder on fetched imagery: no provider input, no per-frame dates.
+    _is_precomputed: bool = False
     # The forward pass encodes acquisition time (month, day of year, ...).
     # Such models take every frame date from ``resolve_frame_timeline`` and
     # declare how their pretraining dated frames; ``None`` = no time encoding.
@@ -149,6 +153,41 @@ class EmbedderBase:
         """
         return self.input_spec
 
+    def plan_frames(
+        self, temporal: TemporalSpec | None, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """The sub-windows this model fetches for *temporal*, one per frame.
+
+        Every path that fetches or dates frames (direct fetch, batch, API and
+        export prefetch) calls this with the request's *model_config*, so they
+        all fetch the same frames. A window is sampled by :meth:`sample_frames`.
+        Declared acquisition dates (``TemporalSpec.at``) are the frames, one day
+        each: window sampling options (``temporal_mode``, frame counts) do not
+        apply to them, though they are still validated.
+
+        Not meant to be overridden: override :meth:`sample_frames`.
+        """
+        t = temporal_to_range(temporal)
+        window_plan = self.sample_frames(t, model_config)  # also validates the config
+        if t.dates is None:
+            return window_plan
+        return declared_frame_plan(t)
+
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """How this model samples a window (a range ``TemporalSpec``) into frames.
+
+        Override to express the model's pretraining cadence (frame count,
+        stride, single vs. multi). The default follows ``input_spec``: a
+        ``"multi"`` spec splits the window into ``n_frames`` (default 8) equal
+        bins, anything else fetches the whole window as one composite.
+        """
+        spec = self.input_spec
+        if spec is not None and spec.temporal_mode == "multi":
+            return equal_frame_plan(temporal, spec.n_frames or 8)
+        return FramePlan(((str(temporal.start), str(temporal.end)),))
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -222,7 +261,6 @@ class EmbedderBase:
             sensor_fetch_kwargs,
         )
         from ..tools.shape import roi_fetch_meta
-        from .meta import temporal_to_range
 
         # Embedder entry points resolve temporal via temporal_to_range (None ->
         # package default window). The prefetch path must fetch the same window,
@@ -233,11 +271,12 @@ class EmbedderBase:
         # time-series fetch; both are collection-agnostic and fully driven by
         # the resolved SensorSpec.
         if spec.temporal_mode == "multi":
+            # The model's own frame plan (sample_frames), as on its direct path.
             raw = fetch_multiframe_patch_raw_tchw(
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                n_frames=spec.n_frames or 8,
+                bins=self.plan_frames(temporal).bins,
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:

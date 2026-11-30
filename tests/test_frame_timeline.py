@@ -6,13 +6,18 @@ import warnings
 import pytest
 
 from rs_embed.core.errors import ModelError
+from rs_embed.core.registry import get_embedder_cls
 from rs_embed.core.specs import TemporalSpec
+from rs_embed.embedders.base import EmbedderBase
 from rs_embed.tools.temporal import (
     FrameTimeline,
     TemporalRegime,
     check_frame_timeline,
+    declared_frame_plan,
+    equal_frame_plan,
     max_frame_gap_days,
     resolve_frame_timeline,
+    split_date_range,
     temporal_frame_midpoints,
 )
 
@@ -97,13 +102,9 @@ def test_frame_count_must_be_positive():
 # ── FrameTimeline ──────────────────────────────────────────────────
 
 
-def test_take_and_repeated_keep_dates_aligned_with_frames():
+def test_take_keeps_dates_aligned_with_frames():
     tl = FrameTimeline(("2022-01-01", "2022-02-01", "2022-03-01"), "acquisition")
     assert tl.take([0, 2]) == FrameTimeline(("2022-01-01", "2022-03-01"), "acquisition")
-    one = FrameTimeline(("2022-01-01",), "window")
-    assert one.repeated(3).dates == ("2022-01-01",) * 3
-    with pytest.raises(ModelError, match="single-frame"):
-        tl.repeated(3)
 
 
 def test_meta_is_json_friendly():
@@ -147,3 +148,51 @@ def test_frame_count_is_checked_for_declared_dates_only():
 def test_max_frame_gap_days():
     assert max_frame_gap_days(["2022-01-01"]) == 0
     assert max_frame_gap_days(["2022-01-01", "2022-01-11", "2022-01-12"]) == 10
+
+
+# ── frame plans (which frames a model fetches) ─────────────────────
+
+
+def test_declared_frame_plan_fetches_each_declared_day():
+    plan = declared_frame_plan(TemporalSpec.at("2022-04-03", "2022-12-31"))
+    assert plan.bins == (("2022-04-03", "2022-04-04"), ("2022-12-31", "2023-01-01"))
+    assert plan.meta == {"temporal_mode": "multi", "temporal_sampling": "acquisition"}
+    assert declared_frame_plan(TemporalSpec.at("2022-04-03")).meta["temporal_mode"] == "single"
+
+
+def test_equal_frame_plan_is_the_providers_equal_split():
+    t = TemporalSpec.range("2022-06-01", "2022-09-01")
+    assert equal_frame_plan(t, 4).bins == split_date_range("2022-06-01", "2022-09-01", 4)
+
+
+def test_declared_dates_replace_every_models_own_sampling(monkeypatch):
+    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "3")
+    t = TemporalSpec.at("2022-04-03", "2022-07-22")
+    expected = (("2022-04-03", "2022-04-04"), ("2022-07-22", "2022-07-23"))
+    for model, cfg in [("anysat", None), ("galileo", {"n_frames": 5}), ("prithvi", None)]:
+        assert get_embedder_cls(model)().plan_frames(t, cfg).bins == expected
+    # without declared dates the model's own sampling applies
+    window = TemporalSpec.range("2022-04-03", "2022-07-23")
+    assert get_embedder_cls("anysat")().plan_frames(window).n_frames == 3
+
+
+def test_window_sampling_options_do_not_apply_to_declared_dates(monkeypatch):
+    """Declared dates are the frames; temporal_mode and frame counts only sample windows."""
+    t = TemporalSpec.at("2022-04-03", "2022-07-22")
+    galileo = get_embedder_cls("galileo")()
+    for cfg in ({"temporal_mode": "single"}, {"temporal_mode": "SINGLE"}, {"n_frames": 9}):
+        assert galileo.plan_frames(t, cfg).n_frames == 2
+    monkeypatch.setenv("RS_EMBED_GALILEO_TEMPORAL_MODE", "single")
+    assert galileo.plan_frames(t).n_frames == 2
+
+
+def test_window_sampling_options_are_still_validated_with_declared_dates():
+    t = TemporalSpec.at("2022-04-03", "2022-07-22")
+    for model, cfg in [("galileo", {"temporal_mode": "bogus"}), ("prithvi", {"max_frames": 0})]:
+        with pytest.raises(ModelError):
+            get_embedder_cls(model)().plan_frames(t, cfg)
+
+
+def test_default_sampling_fetches_the_whole_window_once():
+    plan = EmbedderBase().plan_frames(WINDOW)
+    assert plan.bins == (("2022-04-01", "2022-10-01"),)

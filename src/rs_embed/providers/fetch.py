@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import warnings
 from collections.abc import Callable, Sequence
@@ -13,6 +14,7 @@ import numpy as np
 from ..core.errors import ModelError, ProviderError
 from ..core.products import collection_for_product, product_for_collection
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
+from ..tools.temporal import declared_frame_plan, split_temporal_range
 from .base import ProviderBase
 
 # Per-time-bin fetches can run inside callers that are already concurrent (export
@@ -65,6 +67,59 @@ def _fetch_bins_on_threads(n: int, fetch_one: Callable[[int], Any], *, workers: 
     return results
 
 
+# ---------------------------------------------------------------------------
+# Declared acquisition dates (TemporalSpec.at)
+#
+# A declared date names one scene the user chose, so every fetch helper treats
+# it the same way: the frame covers that UTC day only, the scene-level
+# ``cloudy_pct`` filter is skipped (the user picked the scene; the ROI may be
+# clear even when the tile is not), and a day without imagery raises an error
+# naming it instead of being back-filled from other dates.
+# ---------------------------------------------------------------------------
+
+
+def _declared_composite(
+    temporal: TemporalSpec | None,
+) -> tuple[TemporalSpec | None, str | None]:
+    """``(temporal to fetch, declared date)`` of a single composite.
+
+    A declared date is fetched as its own day, whatever window the spec
+    carries; a window is fetched as given (date ``None``). A composite merges
+    every scene of its window, so it cannot stand for several declared
+    acquisitions.
+    """
+    if temporal is None or temporal.dates is None:
+        return temporal, None
+    if len(temporal.dates) > 1:
+        raise ModelError(
+            f"TemporalSpec.at declares {len(temporal.dates)} acquisition dates, but this "
+            "fetch builds one composite image: a model that embeds a single image takes "
+            "one date."
+        )
+    return TemporalSpec.at(temporal.dates[0]), temporal.dates[0]
+
+
+def _declared_bins(
+    temporal: TemporalSpec | None, bins: Sequence[tuple[str, str]] | None
+) -> tuple[tuple[str, str], ...] | None:
+    """One-day bins of the declared dates (checked against *bins*), or ``None``."""
+    if temporal is None or temporal.dates is None:
+        return None
+    declared = declared_frame_plan(temporal).bins
+    if bins is not None and tuple(tuple(b) for b in bins) != declared:
+        raise ModelError(
+            f"Frames {list(bins)} do not match the declared acquisition dates "
+            f"{list(temporal.dates)}."
+        )
+    return declared
+
+
+def _fetch_error(exc: ProviderError, declared_date: str | None) -> ModelError:
+    if declared_date is None:
+        return ModelError(str(exc))
+    return ModelError(f"Declared acquisition date {declared_date}: {exc}")
+
+
 def fetch_sensor_patch_chw(
     provider: ProviderBase,
     *,
@@ -73,7 +128,14 @@ def fetch_sensor_patch_chw(
     sensor: SensorSpec,
     to_float_image: bool = False,
 ) -> np.ndarray:
-    """Fetch a CHW patch from a concrete SensorSpec, re-raising ProviderError as ModelError."""
+    """Fetch a CHW patch from a concrete SensorSpec, re-raising ProviderError as ModelError.
+
+    A declared acquisition date (``TemporalSpec.at``) fetches that day without
+    the scene-level ``cloudy_pct`` filter; several declared dates are refused.
+    """
+    temporal, declared_date = _declared_composite(temporal)
+    if declared_date is not None:
+        sensor = dataclasses.replace(sensor, cloudy_pct=None)  # type: ignore[arg-type]
     try:
         return provider.fetch_sensor_patch_chw(
             spatial=spatial,
@@ -82,7 +144,7 @@ def fetch_sensor_patch_chw(
             to_float_image=to_float_image,
         )
     except ProviderError as exc:
-        raise ModelError(str(exc)) from exc
+        raise _fetch_error(exc, declared_date) from exc
 
 
 def fetch_collection_patch_chw(
@@ -125,6 +187,7 @@ def fetch_collection_patch_all_bands_chw(
     composite: str = "median",
 ) -> tuple[np.ndarray, tuple[str, ...]]:
     """Fetch all bands for a collection as CHW float32."""
+    temporal, declared_date = _declared_composite(temporal)
     try:
         arr, names = provider.fetch_collection_patch_all_bands_chw(
             spatial=spatial,
@@ -136,7 +199,7 @@ def fetch_collection_patch_all_bands_chw(
         )
         return np.asarray(arr, dtype=np.float32), tuple(str(b) for b in names)
     except ProviderError as exc:
-        raise ModelError(str(exc)) from exc
+        raise _fetch_error(exc, declared_date) from exc
 
 
 def sensor_fetch_kwargs(sensor: SensorSpec) -> dict[str, Any]:
@@ -201,6 +264,7 @@ def fetch_s1_vvvh_raw_chw(
 ) -> np.ndarray:
     """Fetch Sentinel-1 VV/VH as raw float32 CHW."""
     _require_s1_support(provider, "fetch_s1_vvvh_raw_chw")
+    temporal, declared_date = _declared_composite(temporal)
     try:
         arr = provider.fetch_s1_vvvh_raw_chw(  # type: ignore[attr-defined]
             spatial=spatial,
@@ -214,7 +278,7 @@ def fetch_s1_vvvh_raw_chw(
             relax_iw_on_empty=bool(relax_iw_on_empty),
         )
     except ProviderError as exc:
-        raise ModelError(str(exc)) from exc
+        raise _fetch_error(exc, declared_date) from exc
     arr = np.asarray(arr, dtype=np.float32)
     if arr.ndim != 3 or int(arr.shape[0]) != 2:
         raise ModelError(f"Expected S1 VV/VH CHW with C=2, got shape={getattr(arr, 'shape', None)}")
@@ -236,6 +300,7 @@ def fetch_s1_vvvh_raw_chw_with_meta(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Fetch Sentinel-1 VV/VH as raw float32 CHW together with fetch metadata."""
     _require_s1_support(provider, "fetch_s1_vvvh_raw_chw_with_meta")
+    temporal, declared_date = _declared_composite(temporal)
     try:
         arr, meta = provider.fetch_s1_vvvh_raw_chw_with_meta(  # type: ignore[attr-defined]
             spatial=spatial,
@@ -249,7 +314,7 @@ def fetch_s1_vvvh_raw_chw_with_meta(
             relax_iw_on_empty=bool(relax_iw_on_empty),
         )
     except ProviderError as exc:
-        raise ModelError(str(exc)) from exc
+        raise _fetch_error(exc, declared_date) from exc
     arr = np.asarray(arr, dtype=np.float32)
     if arr.ndim != 3 or int(arr.shape[0]) != 2:
         raise ModelError(f"Expected S1 VV/VH CHW with C=2, got shape={getattr(arr, 'shape', None)}")
@@ -321,6 +386,7 @@ def fetch_multiframe_patch_raw_tchw(
     bands: Sequence[str],
     collection: str,
     n_frames: int = 8,
+    bins: Sequence[tuple[str, str]] | None = None,
     scale_m: int = 10,
     cloudy_pct: int | None = 30,
     composite: str = "median",
@@ -328,11 +394,28 @@ def fetch_multiframe_patch_raw_tchw(
 ) -> np.ndarray:
     """Fetch a collection time series as raw float32 [T,C,H,W] in native units.
 
-    The window is equal-divided into ``n_frames`` sub-windows.  Empty
-    sub-windows are back-filled with the whole-window composite; a
+    One frame per bin of *bins* (a model's ``FramePlan``), or per equal
+    sub-window of *temporal* (``n_frames`` of them) when *bins* is not given.
+    Empty sub-windows are back-filled with the whole-window composite; a
     ``UserWarning`` is emitted (and the count is recoverable via
     :func:`count_distinct_frames`) so the data-availability gap is not silent.
+    Declared acquisition dates (``TemporalSpec.at``) fetch one day each, skip
+    the scene-level ``cloudy_pct`` filter and are never back-filled: a date
+    without imagery raises.
     """
+    declared = _declared_bins(temporal, bins)
+    if declared is not None:
+        bins, cloudy_pct = declared, None
+    if bins is not None:
+        bins = tuple((str(a), str(b)) for a, b in bins)
+        n_frames = len(bins)
+    # A provider splits the window equally by itself; bins and backfill go to it
+    # only when they change that, so a provider without them still serves windows.
+    extra: dict[str, Any] = {}
+    if bins is not None and bins != split_temporal_range(temporal, n_frames):
+        extra["bins"] = bins
+    if declared is not None:
+        extra["backfill"] = False
     try:
         arr = provider.fetch_multiframe_collection_raw_tchw(
             spatial=spatial,
@@ -344,6 +427,7 @@ def fetch_multiframe_patch_raw_tchw(
             cloudy_pct=(int(cloudy_pct) if cloudy_pct is not None else None),
             composite=str(composite),
             fill_value=float(fill_value),
+            **extra,
         )
     except ProviderError as exc:
         raise ModelError(str(exc)) from exc
@@ -355,7 +439,8 @@ def fetch_multiframe_patch_raw_tchw(
             f"Time series channel mismatch: got C={int(arr.shape[1])}, expected C={len(tuple(bands))}"
         )
     arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
-    _warn_if_backfilled_frames(arr, collection=str(collection))
+    if declared is None:
+        _warn_if_backfilled_frames(arr, collection=str(collection))
     return arr
 
 
@@ -406,6 +491,7 @@ def fetch_collection_binned_raw_tchw(
     *,
     spatial: SpatialSpec,
     bins: Sequence[tuple[str, str]],
+    temporal: TemporalSpec | None = None,
     collection: str,
     bands: Sequence[str],
     scale_m: int = 10,
@@ -419,9 +505,13 @@ def fetch_collection_binned_raw_tchw(
     the caller supplies the exact ``(start, end)`` date bins. Bins with no
     imagery yield all-NaN sentinel frames flagged in the returned meta instead
     of failing or duplicating neighbours; at least one bin must have data.
+    When *temporal* declares acquisition dates (``TemporalSpec.at``), *bins*
+    must be their one-day bins and each is fetched as that declared date: a
+    date without imagery raises instead of becoming an empty frame.
     """
     if not bins:
         raise ModelError("fetch_collection_binned_raw_tchw requires at least one time bin.")
+    declared = _declared_bins(temporal, bins) is not None
 
     def _one(i: int) -> tuple[np.ndarray | None, str | None]:
         start, end = bins[i]
@@ -429,7 +519,7 @@ def fetch_collection_binned_raw_tchw(
             arr = fetch_collection_patch_chw(
                 provider,
                 spatial=spatial,
-                temporal=TemporalSpec.range(start, end),
+                temporal=TemporalSpec.at(start) if declared else TemporalSpec.range(start, end),
                 collection=str(collection),
                 bands=tuple(str(b) for b in bands),
                 scale_m=int(scale_m),
@@ -438,6 +528,8 @@ def fetch_collection_binned_raw_tchw(
                 fill_value=float(fill_value),
             )
         except ModelError as exc:
+            if declared:
+                raise
             return None, str(exc)
         return arr, None
 
@@ -459,6 +551,7 @@ def fetch_s1_vvvh_binned_raw_tchw(
     *,
     spatial: SpatialSpec,
     bins: Sequence[tuple[str, str]],
+    temporal: TemporalSpec | None = None,
     scale_m: int = 10,
     orbit: str | None = None,
     use_float_linear: bool = True,
@@ -472,11 +565,13 @@ def fetch_s1_vvvh_binned_raw_tchw(
     Reuses the single-frame S1 path per bin, so IW filtering, dual-pol
     selection, and the relaxed retry all apply within each bin. Bins with no
     S1 coverage yield all-NaN sentinel frames flagged in the returned meta;
-    at least one bin must have data.
+    at least one bin must have data. Declared acquisition dates in *temporal*
+    are fetched as such, as in :func:`fetch_collection_binned_raw_tchw`.
     """
     if not bins:
         raise ModelError("fetch_s1_vvvh_binned_raw_tchw requires at least one time bin.")
     _require_s1_support(provider, "fetch_s1_vvvh_raw_chw_with_meta")
+    declared = _declared_bins(temporal, bins) is not None
 
     def _one(i: int) -> tuple[np.ndarray | None, dict[str, Any] | None, str | None]:
         start, end = bins[i]
@@ -484,7 +579,7 @@ def fetch_s1_vvvh_binned_raw_tchw(
             arr, fmeta = fetch_s1_vvvh_raw_chw_with_meta(
                 provider,
                 spatial=spatial,
-                temporal=TemporalSpec.range(start, end),
+                temporal=TemporalSpec.at(start) if declared else TemporalSpec.range(start, end),
                 scale_m=int(scale_m),
                 orbit=orbit,
                 use_float_linear=bool(use_float_linear),
@@ -494,6 +589,8 @@ def fetch_s1_vvvh_binned_raw_tchw(
                 relax_iw_on_empty=bool(relax_iw_on_empty),
             )
         except ModelError as exc:
+            if declared:
+                raise
             return None, None, str(exc)
         return arr, fmeta, None
 

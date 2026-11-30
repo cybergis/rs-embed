@@ -1,6 +1,8 @@
 import numpy as np
+import pytest
 
 import rs_embed.providers.fetch as ru
+from rs_embed.core.errors import ModelError, ProviderError
 from rs_embed.core.specs import BBox, SensorSpec, TemporalSpec
 
 
@@ -367,3 +369,158 @@ def test_multiframe_fetch_silent_when_all_frames_distinct():
             n_frames=4,
         )
     assert [m for m in w if "sub-window" in str(m.message)] == []
+
+
+# ── declared acquisition dates (TemporalSpec.at) ───────────────────
+
+_BOX = BBox(minlon=0.0, minlat=0.0, maxlon=1.0, maxlat=1.0)
+_AT = TemporalSpec.at("2024-01-03", "2024-02-10")
+_DAYS = (("2024-01-03", "2024-01-04"), ("2024-02-10", "2024-02-11"))
+
+
+def test_declared_dates_fetch_their_days_without_cloud_filter_or_backfill():
+    seen = {}
+
+    class _FakeProvider:
+        def fetch_multiframe_collection_raw_tchw(self, **kwargs):
+            seen.update(kwargs)
+            return np.ones((2, 3, 2, 2), dtype=np.float32)  # identical frames: no warning
+
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = ru.fetch_multiframe_patch_raw_tchw(
+            _FakeProvider(),
+            spatial=_BOX,
+            temporal=_AT,
+            bands=("B4", "B3", "B2"),
+            collection="C",
+            bins=_DAYS,
+            cloudy_pct=30,
+        )
+    assert out.shape[0] == 2
+    assert (seen["bins"], seen["cloudy_pct"], seen["backfill"]) == (_DAYS, None, False)
+    with pytest.raises(ModelError, match="do not match the declared acquisition dates"):
+        ru.fetch_multiframe_patch_raw_tchw(
+            _FakeProvider(),
+            spatial=_BOX,
+            temporal=_AT,
+            bands=("B4",),
+            collection="C",
+            bins=(("2024-01-01", "2024-02-01"), ("2024-02-01", "2024-03-01")),
+        )
+
+
+def test_a_window_fetch_keeps_the_providers_own_call():
+    """An equal split goes to the provider as n_frames, so a provider without
+    bins/backfill (a custom one) still serves windows; other bins are passed."""
+
+    class _StrictProvider:  # the multi-frame signature before bins/backfill existed
+        def __init__(self):
+            self.calls = []
+
+        def fetch_multiframe_collection_raw_tchw(
+            self,
+            *,
+            spatial,
+            temporal,
+            collection,
+            bands,
+            n_frames,
+            scale_m,
+            cloudy_pct,
+            composite,
+            fill_value,
+        ):
+            self.calls.append((n_frames, cloudy_pct))
+            return np.arange(n_frames * 3 * 4, dtype=np.float32).reshape(n_frames, 3, 2, 2)
+
+    provider = _StrictProvider()
+    window = TemporalSpec.range("2024-01-01", "2024-03-01")
+    ru.fetch_multiframe_patch_raw_tchw(
+        provider,
+        spatial=_BOX,
+        temporal=window,
+        bands=("B4", "B3", "B2"),
+        collection="C",
+        bins=(("2024-01-01", "2024-01-31"), ("2024-01-31", "2024-03-01")),  # equal split
+        cloudy_pct=30,
+    )
+    assert provider.calls == [(2, 30)]
+
+    seen = {}
+
+    class _Provider:
+        def fetch_multiframe_collection_raw_tchw(self, **kwargs):
+            seen.update(kwargs)
+            return np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 2, 2)
+
+    fixed = (("2024-01-01", "2024-02-01"), ("2024-02-01", "2024-03-01"))  # not an equal split
+    ru.fetch_multiframe_patch_raw_tchw(
+        _Provider(),
+        spatial=_BOX,
+        temporal=window,
+        bands=("B4", "B3", "B2"),
+        collection="C",
+        bins=fixed,
+    )
+    assert seen["bins"] == fixed and "backfill" not in seen
+
+
+def test_a_composite_takes_one_declared_date_unfiltered_and_names_it_on_failure():
+    seen = {}
+
+    class _FakeProvider:
+        def fetch_sensor_patch_chw(self, *, spatial, temporal, sensor, to_float_image=False):
+            seen["cloudy_pct"] = sensor.cloudy_pct
+            raise ProviderError("No images found in collection C.")
+
+    sensor = SensorSpec(collection="C", bands=("B1",), cloudy_pct=30)
+    with pytest.raises(ModelError, match="Declared acquisition date 2024-01-03: No images"):
+        ru.fetch_sensor_patch_chw(
+            _FakeProvider(), spatial=_BOX, temporal=TemporalSpec.at("2024-01-03"), sensor=sensor
+        )
+    assert seen["cloudy_pct"] is None
+    with pytest.raises(ModelError, match="declares 2 acquisition dates, but this fetch builds one"):
+        ru.fetch_sensor_patch_chw(_FakeProvider(), spatial=_BOX, temporal=_AT, sensor=sensor)
+
+
+def test_binned_fetch_of_declared_dates_raises_instead_of_an_empty_frame():
+    asked = []
+
+    class _FakeProvider:
+        def fetch_sensor_patch_chw(self, *, spatial, temporal, sensor, to_float_image=False):
+            asked.append((temporal.dates, sensor.cloudy_pct))
+            if temporal.dates == ("2024-02-10",):
+                raise ProviderError("No images found in collection C.")
+            return np.ones((1, 2, 2), dtype=np.float32)
+
+    with pytest.raises(ModelError, match="Declared acquisition date 2024-02-10"):
+        ru.fetch_collection_binned_raw_tchw(
+            _FakeProvider(),
+            spatial=_BOX,
+            bins=_DAYS,
+            temporal=_AT,
+            collection="C",
+            bands=("B1",),
+        )
+    assert sorted(asked) == [(("2024-01-03",), None), (("2024-02-10",), None)]
+
+
+def test_a_declared_date_is_fetched_as_its_day_whatever_window_the_spec_carries():
+    seen = {}
+
+    class _FakeProvider:
+        def fetch_sensor_patch_chw(self, *, spatial, temporal, sensor, to_float_image=False):
+            seen["window"] = (temporal.start, temporal.end)
+            return np.ones((1, 2, 2), dtype=np.float32)
+
+    wide = TemporalSpec(mode="range", start="2024-01-01", end="2025-01-01", dates=("2024-04-03",))
+    ru.fetch_sensor_patch_chw(
+        _FakeProvider(),
+        spatial=_BOX,
+        temporal=wide,
+        sensor=SensorSpec(collection="C", bands=("B1",), cloudy_pct=30),
+    )
+    assert seen["window"] == ("2024-04-03", "2024-04-04")  # not a year without cloud filter

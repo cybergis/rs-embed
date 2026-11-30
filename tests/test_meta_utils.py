@@ -69,3 +69,15 @@ def test_temporal_to_range_and_dict_keep_frame_dates():
         "dates": ["2022-04-03", "2022-07-22"],
     }
     assert "dates" not in temporal_to_dict(TemporalSpec.range("2022-01-01", "2022-02-01"))
+
+
+def test_meta_records_no_cloud_filter_for_declared_dates():
+    from rs_embed.core.specs import SensorSpec, TemporalSpec
+    from rs_embed.embedders.meta import build_meta
+
+    sensor = SensorSpec(collection="COPERNICUS/S2_HARMONIZED", bands=("B4",), cloudy_pct=30)
+    kw = dict(model="m", kind="on_the_fly", backend="gee", source=None, sensor=sensor, image_size=8)
+    declared = build_meta(temporal=TemporalSpec.at("2022-04-03"), **kw)
+    window = build_meta(temporal=TemporalSpec.range("2022-04-01", "2022-05-01"), **kw)
+    assert declared["sensor"]["cloudy_pct"] is None
+    assert window["sensor"]["cloudy_pct"] == 30

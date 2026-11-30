@@ -4,13 +4,14 @@ import os
 import sys
 import threading
 from collections.abc import Sequence
+from datetime import date, timedelta
 from typing import Any
 
 import numpy as np
 
 from ..core.errors import ModelError, ProviderError, SpecError
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
-from ..tools.projection import COMMON_CRS, web_mercator_bounds
+from ..tools.projection import COMMON_CRS, common_grid, web_mercator_bounds
 from .base import ProviderBase
 from .fetch import fetch_bins_concurrently, s1_collection_id
 from .gee_utils import (
@@ -50,6 +51,13 @@ def _ee_initialized_for(project: str | None) -> bool:
     # ee.Reset() ends the session without rs-embed noticing; ask ee when it can tell.
     is_initialized = getattr(getattr(ee, "data", None), "is_initialized", None)
     return is_initialized is None or bool(is_initialized())
+
+
+def _describe_bin(start: str, end: str) -> str:
+    """``start`` for a one-day bin (a declared acquisition date), else ``start..end``."""
+    if date.fromisoformat(end) - date.fromisoformat(start) == timedelta(days=1):
+        return start
+    return f"{start}..{end}"
 
 
 class GEEProvider(ProviderBase):
@@ -388,7 +396,22 @@ class GEEProvider(ProviderBase):
         cloudy_pct: int | None = 30,
         composite: str = "median",
         fill_value: float = 0.0,
+        bins: Sequence[tuple[str, str]] | None = None,
+        backfill: bool = True,
     ) -> np.ndarray:
+        if not backfill:
+            # Checked once over the whole ROI, before a large ROI is split: a piece
+            # may miss a scene that covers the rest of the ROI.
+            self._require_images_in_bins(
+                spatial=spatial,
+                temporal=temporal,
+                collection=collection,
+                cloudy_pct=cloudy_pct,
+                bins=bins
+                if bins is not None
+                else _split_date_range(temporal.start, temporal.end, max(1, int(n_frames))),
+            )
+
         def _do(sp: SpatialSpec) -> np.ndarray:
             return self._fetch_multiframe_impl(
                 spatial=sp,
@@ -400,6 +423,8 @@ class GEEProvider(ProviderBase):
                 cloudy_pct=cloudy_pct,
                 composite=composite,
                 fill_value=fill_value,
+                bins=bins,
+                backfill=backfill,
             )
 
         return _fetch_with_bbox_fallback(
@@ -408,6 +433,43 @@ class GEEProvider(ProviderBase):
             fetch_fn=_do,
             n_bands=len(tuple(bands)),
         )
+
+    def _require_images_in_bins(
+        self,
+        *,
+        spatial: SpatialSpec,
+        temporal: TemporalSpec,
+        collection: str,
+        cloudy_pct: int | None,
+        bins: Sequence[tuple[str, str]],
+    ) -> None:
+        """Raise naming every bin without an image of *collection* over the ROI."""
+        import ee
+
+        self.ensure_ready()
+        region = self.get_region(spatial)
+        col = (
+            ee.ImageCollection(str(collection))
+            .filterDate(temporal.start, temporal.end)
+            .filterBounds(region)
+        )
+        col = _filter_clouds(col, collection=str(collection), cloudy_pct=cloudy_pct)
+        try:
+            counts = [
+                int(n) for n in ee.List([col.filterDate(a, b).size() for a, b in bins]).getInfo()
+            ]
+        except Exception as e:
+            raise ProviderError(
+                f"Failed to query image count for {str(collection)!r} "
+                f"over {len(bins)} time bin(s): {e}"
+            ) from e
+        empty = [b for b, n in zip(bins, counts, strict=True) if n == 0]
+        if empty:
+            raise ProviderError(
+                f"No {str(collection)!r} image over the ROI in {len(empty)} of {len(bins)} "
+                f"time bin(s): {', '.join(_describe_bin(a, b) for a, b in empty)}. "
+                "These frames are not back-filled from other dates."
+            )
 
     def _fetch_multiframe_impl(
         self,
@@ -421,6 +483,8 @@ class GEEProvider(ProviderBase):
         cloudy_pct: int | None = 30,
         composite: str = "median",
         fill_value: float = 0.0,
+        bins: Sequence[tuple[str, str]] | None = None,
+        backfill: bool = True,
     ) -> np.ndarray:
         import ee
 
@@ -441,7 +505,11 @@ class GEEProvider(ProviderBase):
         # One entry per bin (None = no imagery in that bin) so frame i always
         # corresponds to bin i — consumers (e.g. prithvi's midpoint dates)
         # rely on that alignment. Bin collections are built here, in order.
-        bins = _split_date_range(temporal.start, temporal.end, max(1, int(n_frames)))
+        if bins is None:
+            bins = _split_date_range(temporal.start, temporal.end, max(1, int(n_frames)))
+        else:
+            bins = tuple((str(a), str(b)) for a, b in bins)
+            n_frames = len(bins)
         bin_cols = [col_all.filterDate(start_i, end_i) for start_i, end_i in bins]
         # Whole-window and per-bin image counts in one round trip.
         try:
@@ -455,7 +523,7 @@ class GEEProvider(ProviderBase):
                 f"Failed to query image count for {str(collection)!r} "
                 f"over {len(bins)} time bin(s): {e}"
             ) from e
-        if counts[0] == 0:
+        if counts[0] == 0 and backfill:
             raise ProviderError(_no_images_found_message(collection=str(collection)))
         bin_has_data = [n > 0 for n in counts[1:]]
 
@@ -488,6 +556,18 @@ class GEEProvider(ProviderBase):
         binned: list[np.ndarray | None] = [None] * len(bins)
         for i, frame in zip(filled_idx, sampled, strict=True):
             binned[i] = frame
+
+        if not backfill:
+            # Frames that must not borrow other dates (declared acquisitions). The
+            # ROI as a whole has imagery in every bin (_require_images_in_bins); a
+            # piece of a split ROI without that day's scene keeps no-data pixels,
+            # as a composite does outside its scene footprint.
+            shape = next((f.shape for f in binned if f is not None), None)
+            if shape is None:
+                h, w = common_grid(spatial, scale_m=float(scale_m)).shape
+                shape = (len(tuple(resolved_bands)), h, w)
+            nodata = np.full(shape, float(fill_value), dtype=np.float32)
+            return np.stack([f if f is not None else nodata for f in binned], axis=0)
 
         # The whole-window composite only stands in for empty bins, so it is sampled
         # only when one is empty — on its own, after the bins, so it never competes
