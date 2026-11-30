@@ -51,7 +51,13 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import square_spatial
-from ..tools.temporal import TemporalRegime, check_frame_timeline, resolve_frame_timeline
+from ..tools.temporal import (
+    FramePlan,
+    TemporalRegime,
+    check_frame_timeline,
+    equal_frame_plan,
+    resolve_frame_timeline,
+)
 from .base import EmbedderBase
 from .config import model_config_value, resolve_config_positive_int
 from .meta import build_meta, temporal_to_range
@@ -225,6 +231,11 @@ def _normalize_anysat_pooled_source(value: Any) -> str:
     return resolved
 
 
+def _resolve_anysat_frames(default_frames: int) -> int:
+    """Frames per series: ``RS_EMBED_ANYSAT_FRAMES``, else *default_frames*."""
+    return max(1, int(os.environ.get("RS_EMBED_ANYSAT_FRAMES", str(default_frames))))
+
+
 def _resolve_anysat_runtime_config(
     *,
     model_config: dict[str, Any] | None,
@@ -263,7 +274,7 @@ def _resolve_anysat_runtime_config(
             f"AnySat image_size ({image_size}) must be divisible by patch_size ({patch_size})."
         )
 
-    n_frames = max(1, int(os.environ.get("RS_EMBED_ANYSAT_FRAMES", str(default_frames))))
+    n_frames = _resolve_anysat_frames(default_frames)
 
     norm_mode = os.environ.get("RS_EMBED_ANYSAT_NORM", _DEFAULT_NORM_MODE).strip()
 
@@ -699,6 +710,12 @@ class AnySatEmbedder(EmbedderBase):
     def _default_sensor() -> SensorSpec:
         return AnySatEmbedder.input_spec.to_sensor_spec()
 
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """``RS_EMBED_ANYSAT_FRAMES`` (default 8) equal sub-windows of the window."""
+        return equal_frame_plan(temporal, _resolve_anysat_frames(self.DEFAULT_FRAMES))
+
     @staticmethod
     def _resolve_fetch_workers(n_items: int) -> int:
         v = int(
@@ -735,6 +752,7 @@ class AnySatEmbedder(EmbedderBase):
             default_frames=self.DEFAULT_FRAMES,
         )
         n_frames = int(runtime_cfg["n_frames"])
+        plan = self.plan_frames(t, model_config)
         model_size = str(runtime_cfg["model_size"])
         flash_attn = bool(runtime_cfg["flash_attn"])
         image_size = int(runtime_cfg["image_size"])
@@ -752,7 +770,7 @@ class AnySatEmbedder(EmbedderBase):
                 spatial,
                 t,
                 sensor=ss,
-                n_frames=n_frames,
+                n_frames=plan.n_frames,
             )
             source_frames = int(raw_tchw.shape[0])
         else:
@@ -778,7 +796,9 @@ class AnySatEmbedder(EmbedderBase):
 
         # Date the frames the input holds; a single frame repeated into a series
         # keeps its one date on every copy.
-        timeline = resolve_frame_timeline(t, n_frames=source_frames, regime=self._temporal_regime)
+        timeline = resolve_frame_timeline(
+            t, n_frames=source_frames, regime=self._temporal_regime, bins=plan.bins
+        )
         timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="AnySat")
         if source_frames != int(raw_tchw.shape[0]):
             timeline = timeline.repeated(int(raw_tchw.shape[0]))
@@ -912,11 +932,11 @@ class AnySatEmbedder(EmbedderBase):
         t = temporal_to_range(temporal)
         ss = self.resolve_input_sensor(sensor)
         provider = self._get_provider(backend)
-        runtime_cfg = _resolve_anysat_runtime_config(
-            model_config=model_config,
-            default_frames=self.DEFAULT_FRAMES,
+        # Validate the runtime config before fetching anything.
+        _resolve_anysat_runtime_config(
+            model_config=model_config, default_frames=self.DEFAULT_FRAMES
         )
-        n_frames = int(runtime_cfg["n_frames"])
+        plan = self.plan_frames(t, model_config)
 
         # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
         # the output is cropped back. square_fetch_batch handles square + parallel.
@@ -927,7 +947,7 @@ class AnySatEmbedder(EmbedderBase):
                 sq,
                 t,
                 sensor=ss,
-                n_frames=n_frames,
+                n_frames=plan.n_frames,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

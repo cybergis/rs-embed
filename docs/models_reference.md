@@ -41,7 +41,7 @@ Per-model temporal packaging:
 | --------- | ------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
 | `agrifm`  | `RS_EMBED_AGRIFM_FRAMES` (`8`)  | none (uses `TCHW` directly)          | Temporal information is encoded only in the frame stack.                                                 |
 | `anysat`  | `RS_EMBED_ANYSAT_FRAMES` (`8`)  | `s2_dates` (per-frame DOY, `0..364`) | DOY values are derived from each frame bin midpoint date.                                                |
-| `galileo` | window-adaptive (`temporal_mode="auto"`); `RS_EMBED_GALILEO_FRAMES` pins a manual count | `months` (per-frame month, `1..12`)  | Frame count is derived from the window (~30-day frames, ≤12) to match Galileo's monthly cadence; longer windows are equal-divided with a warning. Months from frame-bin midpoints; `RS_EMBED_GALILEO_MONTH` can force a constant month. See [galileo](models/galileo.md#temporal-sampling). |
+| `galileo` | window-adaptive (`temporal_mode="auto"`); `RS_EMBED_GALILEO_FRAMES` pins a manual count | `months` (per-frame month, `1..12`)  | Frame count is derived from the window (one frame per ~30-day bin, ≤12) to match Galileo's monthly cadence, and the frames split the window equally; longer windows are equal-divided with a warning. Months from frame-bin midpoints; `RS_EMBED_GALILEO_MONTH` can force a constant month. See [galileo](models/galileo.md#temporal-sampling). |
 
 ### Modality and Extra Inputs Matrix
 

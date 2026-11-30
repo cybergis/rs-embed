@@ -47,9 +47,9 @@ Galileo encodes **month-of-year** (0–11) per frame and pretrains on ~monthly c
 | --------------- | -------- |
 | `auto` (default) | `single` (T=1) when the window spans one monthly frame (≤ ~1 month); `multi` otherwise. |
 | `single` | One composite over the whole range (T=1). |
-| `multi` | `~30-day` frames anchored at the range start, at most **12**. |
+| `multi` | One frame per ~30-day bin of the range (at most **12**); the frames split the range into that many **equal** sub-windows (`meta["temporal_sampling"]="equal_divided"`, actual spacing in `meta["effective_stride_days"]`). |
 
-For windows longer than the 12-month capacity (beyond ~390 days), the range is **equal-divided into 12 frames** so the whole period is covered (instead of dropping the trailing time). Because those frames are then spaced wider than the monthly training cadence, the case is surfaced: `meta["temporal_sampling"]="equal_divided"`, `meta["temporal_spacing_stretched"]=True`, `meta["effective_stride_days"]`, and a `UserWarning`. Embeddings from such windows are extrapolated — narrow the window to stay in-distribution.
+For windows longer than the 12-month capacity (beyond ~390 days), the range is **equal-divided into 12 frames** so the whole period is covered (instead of dropping the trailing time). Because those frames are then spaced wider than the monthly training cadence, the case is surfaced: `meta["temporal_spacing_stretched"]=True`, `meta["effective_stride_days"]`, and a `UserWarning`. Embeddings from such windows are extrapolated — narrow the window to stay in-distribution.
 
 !!! warning "Cost"
     Any range longer than ~1 month resolves to `multi`, fetching **one composite per frame** (up to 12) — up to ~12× the GEE fetches of a single composite. Sub-month windows are *cheaper* than before (1 frame instead of a fixed 8). Pass `temporal_mode="single"` (or `RS_EMBED_GALILEO_TEMPORAL_MODE=single`) to force the cheap path, or `n_frames=`/`RS_EMBED_GALILEO_FRAMES` to pin a manual count.

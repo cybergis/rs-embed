@@ -51,6 +51,7 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import square_spatial
+from ..tools.temporal import FramePlan, equal_frame_plan
 from .base import EmbedderBase
 from .meta import build_meta, temporal_to_range
 from .shared import grid_to_dataarray, verify_loaded_params
@@ -632,6 +633,16 @@ class AgriFMEmbedder(EmbedderBase):
     def _default_sensor() -> SensorSpec:
         return AgriFMEmbedder.input_spec.to_sensor_spec()
 
+    def _resolve_frames(self) -> int:
+        """Frames per series: ``RS_EMBED_AGRIFM_FRAMES``, else ``DEFAULT_FRAMES``."""
+        return max(1, int(os.environ.get("RS_EMBED_AGRIFM_FRAMES", str(self.DEFAULT_FRAMES))))
+
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """``RS_EMBED_AGRIFM_FRAMES`` (default 8) equal sub-windows of the window."""
+        return equal_frame_plan(temporal, self._resolve_frames())
+
     @staticmethod
     def _resolve_fetch_workers(n_items: int) -> int:
         v = int(
@@ -663,7 +674,8 @@ class AgriFMEmbedder(EmbedderBase):
         # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
         # when the API prefetched a square. The output grid is cropped back to it.
         geo_roi = geo_roi_from_meta(fetch_meta)
-        n_frames = max(1, int(os.environ.get("RS_EMBED_AGRIFM_FRAMES", str(self.DEFAULT_FRAMES))))
+        n_frames = self._resolve_frames()  # a single CHW image is repeated to this T
+        plan = self.plan_frames(t)
         image_size = max(
             16, int(os.environ.get("RS_EMBED_AGRIFM_IMG", str(self.DEFAULT_IMAGE_SIZE)))
         )
@@ -680,7 +692,7 @@ class AgriFMEmbedder(EmbedderBase):
                 spatial,
                 t,
                 sensor=sensor,
-                n_frames=n_frames,
+                n_frames=plan.n_frames,
             )
         else:
             raw = np.asarray(input_chw, dtype=np.float32)
@@ -824,7 +836,7 @@ class AgriFMEmbedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
-        n_frames = max(1, int(os.environ.get("RS_EMBED_AGRIFM_FRAMES", str(self.DEFAULT_FRAMES))))
+        plan = self.plan_frames(t)
         provider = self._get_provider(backend)
         # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
         # the output is cropped back. square_fetch_batch handles square + parallel.
@@ -835,7 +847,7 @@ class AgriFMEmbedder(EmbedderBase):
                 sq,
                 t,
                 sensor=sensor,
-                n_frames=n_frames,
+                n_frames=plan.n_frames,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )

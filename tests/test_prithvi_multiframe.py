@@ -212,7 +212,8 @@ def test_get_embedding_multi_collapses_duplicate_frames_to_one(monkeypatch):
 
 def test_effective_temporal_mode_auto_picks_by_window():
     def eff(start, end, cfg=None):
-        return pr._effective_temporal_mode(cfg, TemporalSpec.range(start, end))
+        plan = pr.PrithviEOV2S2_6B_Embedder().plan_frames(TemporalSpec.range(start, end), cfg)
+        return plan.meta["temporal_mode"]
 
     assert pr._resolve_temporal_mode(None) == "auto"  # new default
     assert eff("2022-06-01", "2022-06-15") == "single"  # 14d -> 1 frame -> single

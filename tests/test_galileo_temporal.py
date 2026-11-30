@@ -17,10 +17,12 @@ from rs_embed.core.embedding import Embedding
 from rs_embed.core.errors import ModelError
 from rs_embed.core.specs import OutputSpec, PointBuffer, TemporalSpec
 from rs_embed.embedders import onthefly_galileo as gal
+from rs_embed.tools.temporal import split_date_range
 
 
 def _plan(start: str, end: str, cfg=None):
-    return gal._resolve_frame_plan(cfg, TemporalSpec.range(start, end))
+    plan = gal.GalileoEmbedder().plan_frames(TemporalSpec.range(start, end), cfg)
+    return plan.n_frames, plan.meta
 
 
 # ---------------------------------------------------------------------------
@@ -37,18 +39,25 @@ def test_auto_short_window_collapses_to_single_frame():
 
 def test_auto_multi_month_window_uses_monthly_frames():
     n, meta = _plan("2022-06-01", "2022-09-01")  # ~3 months
-    assert 3 <= n <= 4  # fixed 30-day bins (last bin may be a partial sliver)
+    assert 3 <= n <= 4  # one frame per 30-day bin (the last may be a partial sliver)
     assert meta["temporal_mode"] == "multi"
-    assert meta["temporal_sampling"] == "fixed_stride"
+    assert meta["temporal_sampling"] == "equal_divided"
     assert meta["temporal_spacing_stretched"] is False
+
+
+def test_frames_are_an_equal_division_labelled_with_their_real_spacing():
+    """The frame count follows 30-day bins; the frames themselves split the window equally."""
+    plan = gal.GalileoEmbedder().plan_frames(TemporalSpec.range("2022-06-01", "2022-09-01"))
+    assert plan.bins == split_date_range("2022-06-01", "2022-09-01", 4)  # 4 × 23 days
+    assert plan.meta["effective_stride_days"] == 23
 
 
 def test_one_year_window_stays_fixed_monthly_twelve_frames():
     n, meta = _plan("2022-01-01", "2023-01-01")  # 365d, drops only 5d (<30)
     assert n == 12
-    assert meta["temporal_sampling"] == "fixed_stride"
+    assert meta["temporal_sampling"] == "equal_divided"
     assert meta["temporal_spacing_stretched"] is False
-    assert "effective_stride_days" not in meta
+    assert meta["effective_stride_days"] == 30
 
 
 def test_long_window_equal_divides_to_twelve_and_flags_stretched():
@@ -152,7 +161,7 @@ def test_fetch_input_override_uses_adaptive_frame_count(monkeypatch):
     assert seen["n_frames"] == 12
     assert fr is not None
     assert fr.data.shape[0] == 12
-    assert fr.meta["temporal_sampling"] == "fixed_stride"
+    assert fr.meta["temporal_sampling"] == "equal_divided"
 
 
 def test_fetch_input_override_single_for_short_window(monkeypatch):
@@ -292,7 +301,7 @@ def test_declared_dates_replace_the_window_sampling_plan_in_meta(monkeypatch):
 
 def test_window_series_keeps_the_sampling_plan_in_meta(monkeypatch):
     meta, _ = _embed(monkeypatch, _series(3), TemporalSpec.range("2022-04-01", "2022-07-01"))
-    assert (meta["temporal_mode"], meta["temporal_sampling"]) == ("multi", "fixed_stride")
+    assert (meta["temporal_mode"], meta["temporal_sampling"]) == ("multi", "equal_divided")
 
 
 def test_month_override_is_recorded_next_to_the_declared_dates(monkeypatch):

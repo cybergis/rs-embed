@@ -49,6 +49,7 @@ from ..tools.shape import (
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
 from ..tools.temporal import (
+    FramePlan,
     FrameTimeline,
     TemporalRegime,
     check_frame_timeline,
@@ -278,6 +279,15 @@ def _temporal_bins(t: TemporalSpec) -> tuple[tuple[tuple[str, str], ...], bool]:
     return fixed_or_equal_bins(
         str(t.start), str(t.end), stride_days=_FRAME_STRIDE_DAYS, max_bins=_MAX_FRAMES
     )
+
+
+def _olmoearth_frame_plan(model_config: dict[str, Any] | None, t: TemporalSpec) -> FramePlan:
+    """OlmoEarth's frames for the window: one composite, or one per 30-day bin."""
+    mode = _expand_auto_mode(_resolve_temporal_mode(model_config), t)
+    if mode == "single":
+        return FramePlan(((str(t.start), str(t.end)),), {"temporal_mode": "single"})
+    bins, stretched = _temporal_bins(t)
+    return FramePlan(bins, {"temporal_mode": "multi", **_temporal_sampling_meta(bins, stretched)})
 
 
 def _temporal_sampling_meta(bins: tuple[tuple[str, str], ...], stretched: bool) -> dict[str, Any]:
@@ -991,6 +1001,12 @@ class OlmoEarthEmbedder(EmbedderBase):
             return tuple(_S1_BANDS_GEE)
         return tuple(self.input_spec.bands)
 
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """One composite, or one frame per 30-day bin (≤12) as in OlmoEarth pretraining."""
+        return _olmoearth_frame_plan(model_config, temporal)
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -1016,12 +1032,8 @@ class OlmoEarthEmbedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
         modality = _normalize_modality(getattr(sensor, "modality", "s2"))
         t = temporal_to_range(temporal)
-        mode = (
-            _normalize_temporal_mode(temporal_mode)
-            if temporal_mode is not None
-            else _resolve_temporal_mode(None)
-        )
-        mode = _expand_auto_mode(mode, t)
+        cfg = {"temporal_mode": temporal_mode} if temporal_mode is not None else None
+        plan = self.plan_frames(t, cfg)
 
         # Fetch-square: enlarge a rectangular ROI to a square of real imagery so
         # the encoder gets a square, in-distribution input with real spatial
@@ -1034,20 +1046,19 @@ class OlmoEarthEmbedder(EmbedderBase):
         if square_input:
             spatial, geo_roi = square_spatial(spatial)
 
-        if mode == "multi":
-            bins, _stretched = _temporal_bins(t)
+        if plan.meta.get("temporal_mode") == "multi":
             if modality == "s2":
                 raw_t, meta = _fetch_collection_binned_raw_tchw(
                     provider,
                     spatial=spatial,
-                    bins=bins,
+                    bins=plan.bins,
                     **sensor_fetch_kwargs(sensor),
                 )
             else:
                 raw_t, meta = _fetch_s1_vvvh_binned_raw_tchw(
                     provider,
                     spatial=spatial,
-                    bins=bins,
+                    bins=plan.bins,
                     scale_m=int(sensor.scale_m),
                     use_float_linear=bool(sensor.use_float_linear),
                     composite=str(sensor.composite),
@@ -1134,7 +1145,7 @@ class OlmoEarthEmbedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
         modality = _normalize_modality(getattr(sensor, "modality", "s2"))
         t = temporal_to_range(temporal)
-        temporal_mode = _expand_auto_mode(_resolve_temporal_mode(model_config), t)
+        temporal_mode = self.plan_frames(t, model_config).meta["temporal_mode"]
 
         variant = _resolve_variant(model_config)
         image_size, patch_size = _resolve_geometry(model_config)
@@ -1268,7 +1279,7 @@ class OlmoEarthEmbedder(EmbedderBase):
 
         sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
-        temporal_mode = _expand_auto_mode(_resolve_temporal_mode(model_config), t)
+        temporal_mode = self.plan_frames(t, model_config).meta["temporal_mode"]
         provider = self._get_provider(backend)
         n = len(spatials)
         prefetched: list[np.ndarray | None] = [None] * n

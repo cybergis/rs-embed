@@ -53,10 +53,12 @@ from ..tools.shape import (
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
 from ..tools.temporal import (
+    FramePlan,
     FrameTimeline,
     TemporalRegime,
     check_frame_timeline,
     dropped_frames_meta,
+    equal_frame_plan,
     frame_sampling_meta,
     resolve_frame_timeline,
 )
@@ -279,22 +281,29 @@ def _resolve_temporal_mode(model_config: dict[str, Any] | None) -> str:
     return _DEFAULT_TEMPORAL_MODE
 
 
-def _effective_temporal_mode(model_config: dict[str, Any] | None, temporal: TemporalSpec) -> str:
-    """Resolve single/multi, expanding ``"auto"`` from the window.
+def _prithvi_frame_plan(model_config: dict[str, Any] | None, temporal: TemporalSpec) -> FramePlan:
+    """Prithvi's frames for the window (see :meth:`PrithviEOV2S2_6B_Embedder.sample_frames`).
 
-    ``auto`` → ``"multi"`` when the window yields ≥2 frames
-    (``T = clamp(window_days // stride, 1, max_frames) >= 2``), else ``"single"``
-    (a 1-frame window where multi adds nothing but fetch cost).
+    ``T = clamp(window_days // stride, 1, max_frames)`` equal sub-windows.
+    ``auto`` → a series when the window yields ≥2 frames, else one whole-window
+    composite (a 1-frame window where multi adds nothing but fetch cost).
     """
-    mode = _resolve_temporal_mode(model_config)
-    if mode != "auto":
-        return mode
     n = _auto_num_frames(
         temporal,
         max_frames=_resolve_max_frames(model_config),
         stride_days=_resolve_frame_stride_days(),
     )
-    return "multi" if n >= 2 else "single"
+    mode = _resolve_temporal_mode(model_config)
+    if mode == "auto":
+        mode = "multi" if n >= 2 else "single"
+    if mode == "single":
+        return FramePlan(((str(temporal.start), str(temporal.end)),), {"temporal_mode": "single"})
+    return equal_frame_plan(temporal, n, {"temporal_mode": "multi"})
+
+
+def _is_series(plan: FramePlan) -> bool:
+    """True when *plan* fetches a [T,6,H,W] series (multi path), even of one frame."""
+    return plan.meta.get("temporal_mode") == "multi"
 
 
 def _resolve_max_frames(model_config: dict[str, Any] | None) -> int:
@@ -497,7 +506,7 @@ def _prithvi_standardize(raw: np.ndarray) -> np.ndarray:
 
 
 def _series_with_timeline(
-    raw: np.ndarray, t: TemporalSpec, *, where: str = ""
+    raw: np.ndarray, t: TemporalSpec, plan: FramePlan, *, where: str = ""
 ) -> tuple[np.ndarray, FrameTimeline]:
     """A provided CHW (one frame, never duplicated) or TCHW input as [T,6,H,W] plus its dates."""
     arr = np.asarray(raw, dtype=np.float32)
@@ -510,7 +519,9 @@ def _series_with_timeline(
             f"input_chw must be CHW or TCHW with 6 bands for prithvi, "
             f"got {getattr(raw, 'shape', None)}{where}"
         )
-    timeline = resolve_frame_timeline(t, n_frames=int(raw_tchw.shape[0]), regime=_PRITHVI_REGIME)
+    timeline = resolve_frame_timeline(
+        t, n_frames=int(raw_tchw.shape[0]), regime=_PRITHVI_REGIME, bins=plan.bins
+    )
     return raw_tchw, timeline
 
 
@@ -1120,6 +1131,12 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
     def _default_sensor(self) -> SensorSpec:
         return self.input_spec.to_sensor_spec()
 
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """Window-adaptive frames (≤ max_frames, ≥ ~28 days apart), or one composite."""
+        return _prithvi_frame_plan(model_config, temporal)
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -1147,28 +1164,24 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
         cfg = {"temporal_mode": temporal_mode} if temporal_mode is not None else None
-        if _effective_temporal_mode(cfg, t) != "multi":
+        plan = self.plan_frames(t, cfg)
+        if not _is_series(plan):
             return None  # single-frame window: defer to the generic composite prefetch
         # Skip the whole-ROI square fetch when the API tiles the input (it squares
         # per tile); fetch the rectangular ROI directly instead.
         geo_roi = FULL_WINDOW
         if square_input:
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
-        n_frames = _auto_num_frames(
-            t,
-            max_frames=_resolve_max_frames(cfg),
-            stride_days=_resolve_frame_stride_days(),
-        )
         raw_tchw = _fetch_s2_prithvi6_tchw(
             provider,
             spatial=spatial,
             temporal=t,
-            n_frames=n_frames,
+            n_frames=plan.n_frames,
             sensor=sensor,
         )
         meta: dict[str, Any] = {
             "temporal_mode": "multi",
-            "n_frames": int(n_frames),
+            "n_frames": plan.n_frames,
             **(roi_fetch_meta(geo_roi) or {}),
         }
         return FetchResult(data=raw_tchw, meta=meta)
@@ -1214,10 +1227,12 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
 
         t = temporal_to_range(temporal)  # normalize to range
 
-        if _effective_temporal_mode(model_config, t) == "multi":
+        plan = self.plan_frames(t, model_config)
+        if _is_series(plan):
             return self._get_embedding_multiframe(
                 spatial=spatial,
                 temporal=t,
+                plan=plan,
                 sensor=sensor,
                 output=output,
                 backend=backend,
@@ -1376,6 +1391,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         *,
         spatial: SpatialSpec,
         temporal: TemporalSpec,
+        plan: FramePlan,
         sensor: SensorSpec,
         output: OutputSpec,
         backend: str,
@@ -1400,27 +1416,21 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             "False",
         )
         coords_encoding = ("time", "location")
-        max_frames = _resolve_max_frames(model_config)
         stride_days = _resolve_frame_stride_days()
         max_stride_days = _resolve_max_frame_stride_days()
-        requested = _auto_num_frames(t, max_frames=max_frames, stride_days=stride_days)
 
         # Obtain a raw [T,6,H,W] series (provider fetch, or shape-driven override).
         if input_chw is None:
             provider = self._get_provider(backend)
             spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
-            raw_tchw = _fetch_s2_prithvi6_tchw(
+            input_chw = _fetch_s2_prithvi6_tchw(
                 provider,
                 spatial=spatial,
                 temporal=t,
-                n_frames=requested,
+                n_frames=plan.n_frames,
                 sensor=sensor,
             )
-            timeline = resolve_frame_timeline(
-                t, n_frames=int(raw_tchw.shape[0]), regime=_PRITHVI_REGIME
-            )
-        else:
-            raw_tchw, timeline = _series_with_timeline(input_chw, t)
+        raw_tchw, timeline = _series_with_timeline(input_chw, t, plan)
 
         # Frame diversity of the fetched/provided series before duplicate frames are
         # collapsed below — captured on both paths (the tiled path feeds back-filled
@@ -1462,7 +1472,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 "temporal_range": (t.start, t.end),
                 "temporal_mode": "multi",
                 "num_frames": n_frames,
-                **frame_sampling_meta(timeline, {"requested_frames": int(requested)}),
+                **frame_sampling_meta(timeline, {"requested_frames": plan.n_frames}),
                 **diversity_meta,
                 **timeline.meta(),
                 **dropped_meta,
@@ -1509,26 +1519,17 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
-        multi = _effective_temporal_mode(model_config, t) == "multi"
-        n_frames_req = (
-            _auto_num_frames(
-                t,
-                max_frames=_resolve_max_frames(model_config),
-                stride_days=_resolve_frame_stride_days(),
-            )
-            if multi
-            else 1
-        )
+        plan = self.plan_frames(t, model_config)
         provider = self._get_provider(backend)
 
         def _fetch_raw(sq: SpatialSpec) -> np.ndarray:
             # Raw SR DN either way; from_inputs standardizes and detects 4D series.
-            if multi:
+            if _is_series(plan):
                 return _fetch_s2_prithvi6_tchw(
                     provider,
                     spatial=sq,
                     temporal=t,
-                    n_frames=n_frames_req,
+                    n_frames=plan.n_frames,
                     sensor=sensor,
                 ).astype(np.float32)
             return _fetch_s2_prithvi6_chw(
@@ -1590,13 +1591,13 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         def _roi_at(i: int) -> tuple[float, float, float, float]:
             return tuple((_roi_windows_geo[i] if _roi_windows_geo else None) or FULL_WINDOW)  # type: ignore[return-value]
 
-        if _effective_temporal_mode(model_config, t) == "multi" or any(
-            np.asarray(x).ndim == 4 for x in input_chws
-        ):
+        plan = self.plan_frames(t, model_config)
+        if _is_series(plan) or any(np.asarray(x).ndim == 4 for x in input_chws):
             return self._batch_from_inputs_multiframe(
                 spatials=spatials,
                 input_chws=input_chws,
                 temporal=t,
+                plan=plan,
                 sensor=sensor,
                 model_config=model_config,
                 output=output,
@@ -1726,6 +1727,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         spatials: list[SpatialSpec],
         input_chws: list[np.ndarray],
         temporal: TemporalSpec,
+        plan: FramePlan,
         sensor: SensorSpec,
         model_config: dict[str, Any] | None,
         output: OutputSpec,
@@ -1761,7 +1763,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         item_dropped_meta: list[dict[str, Any]] = []
         lon_lat: list[tuple[float, float]] = []
         for i, raw in enumerate(input_chws):
-            raw_tchw, timeline = _series_with_timeline(raw, t, where=f" at index={i}")
+            raw_tchw, timeline = _series_with_timeline(raw, t, plan, where=f" at index={i}")
             x_tchw = _prithvi_standardize(raw_tchw)
             x_tchw, timeline, dropped_meta = _drop_duplicate_frames(x_tchw, timeline)
             x_tchw, item_prep = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)

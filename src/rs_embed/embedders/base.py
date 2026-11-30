@@ -11,7 +11,9 @@ from ..core.specs import ModelInputSpec, OutputSpec, SensorSpec, SpatialSpec, Te
 from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
 from ..tools.spatial import FULL_WINDOW, square_spatial
-from ..tools.temporal import TemporalRegime
+from ..tools.temporal import FramePlan, TemporalRegime, declared_frame_plan, equal_frame_plan
+from .config import model_config_value
+from .meta import temporal_to_range
 from .shared import require_sensor_bands
 
 
@@ -149,6 +151,45 @@ class EmbedderBase:
         """
         return self.input_spec
 
+    def plan_frames(
+        self, temporal: TemporalSpec | None, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """The sub-windows this model fetches for *temporal*, one per frame.
+
+        Every path that fetches or dates frames (direct fetch, batch, API and
+        export prefetch) calls this with the request's *model_config*, so they
+        all fetch the same frames. Declared acquisition dates
+        (``TemporalSpec.at``) are the frames, one day each, whatever the model's
+        own sampling; a window is sampled by :meth:`sample_frames`.
+
+        Not meant to be overridden: override :meth:`sample_frames`.
+        """
+        t = temporal_to_range(temporal)
+        if t.dates is None:
+            return self.sample_frames(t, model_config)
+        plan = declared_frame_plan(t)
+        if plan.n_frames > 1 and model_config_value(model_config, "temporal_mode") == "single":
+            raise ModelError(
+                f"temporal_mode='single' embeds one composite, but TemporalSpec.at declares "
+                f"{plan.n_frames} acquisition dates; drop temporal_mode or declare one date."
+            )
+        return plan
+
+    def sample_frames(
+        self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
+    ) -> FramePlan:
+        """How this model samples a window (a range ``TemporalSpec``) into frames.
+
+        Override to express the model's pretraining cadence (frame count,
+        stride, single vs. multi). The default follows ``input_spec``: a
+        ``"multi"`` spec splits the window into ``n_frames`` (default 8) equal
+        bins, anything else fetches the whole window as one composite.
+        """
+        spec = self.input_spec
+        if spec is not None and spec.temporal_mode == "multi":
+            return equal_frame_plan(temporal, spec.n_frames or 8)
+        return FramePlan(((str(temporal.start), str(temporal.end)),))
+
     def fetch_input(
         self,
         provider: ProviderBase,
@@ -222,7 +263,6 @@ class EmbedderBase:
             sensor_fetch_kwargs,
         )
         from ..tools.shape import roi_fetch_meta
-        from .meta import temporal_to_range
 
         # Embedder entry points resolve temporal via temporal_to_range (None ->
         # package default window). The prefetch path must fetch the same window,
