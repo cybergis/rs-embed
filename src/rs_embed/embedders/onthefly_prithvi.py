@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
-import warnings
+from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
@@ -52,10 +52,15 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import FULL_WINDOW, square_spatial
-from ..tools.temporal import temporal_frame_midpoints as _temporal_frame_midpoints
+from ..tools.temporal import (
+    FrameTimeline,
+    TemporalRegime,
+    check_frame_timeline,
+    resolve_frame_timeline,
+)
 from .base import EmbedderBase
 from .config import model_config_value
-from .meta import base_meta, temporal_midpoint_str, temporal_to_range
+from .meta import base_meta, temporal_to_range
 from .shared import (
     grid_to_dataarray,
     hf_hub_download_cache_first,
@@ -246,6 +251,10 @@ _DEFAULT_TEMPORAL_MODE = "auto"
 _DEFAULT_MAX_FRAMES = 4  # matches Prithvi-EO-2.0 pretraining (4 timesteps)
 _DEFAULT_FRAME_STRIDE_DAYS = 28  # min spacing = low end of training's 1–6 month gap
 _DEFAULT_MAX_FRAME_STRIDE_DAYS = 184  # max gap (~6 months) seen in pretraining
+# Pretraining frames: up to 4 timesteps, 1-6 months apart, each dated by (year, doy).
+_PRITHVI_REGIME = TemporalRegime(
+    anchor="mid", max_frames=_DEFAULT_MAX_FRAMES, max_gap_days=_DEFAULT_MAX_FRAME_STRIDE_DAYS
+)
 
 
 def _normalize_temporal_mode(mode: Any) -> str:
@@ -345,39 +354,13 @@ def _resolve_max_frame_stride_days() -> int:
     return max(1, n)
 
 
-def _max_consecutive_gap_days(dates: list[str]) -> int:
-    """Largest gap (in days) between consecutive frame dates; 0 for < 2 frames."""
-    from datetime import date as _date
-
-    if len(dates) < 2:
-        return 0
-    ds = sorted(_date.fromisoformat(str(d)) for d in dates)
-    return max((ds[i + 1] - ds[i]).days for i in range(len(ds) - 1))
-
-
-def _temporal_spacing_meta(
-    dates: list[str], *, max_stride_days: int, label: str = ""
-) -> dict[str, Any]:
-    """Report the largest frame gap and flag/warn when it exceeds the training max.
-
-    Prithvi-EO-2.0 saw ~1–6 month gaps in pretraining; gaps beyond ``max_stride_days``
-    (~184 d ≈ 6 months) are out of distribution. This only *reports* it (meta flag +
-    warning) and never truncates the window, so the embedding still represents the
-    full requested period.
-    """
-    gap = _max_consecutive_gap_days(dates)
-    meta: dict[str, Any] = {"max_frame_gap_days": int(gap)}
-    if gap > int(max_stride_days):
-        meta["temporal_spacing_out_of_range"] = True
-        warnings.warn(
-            f"Prithvi multi-frame spacing {gap}d exceeds the ~{int(max_stride_days)}d "
-            f"(~6 month) maximum interval seen in pretraining"
-            f"{(' for ' + label) if label else ''}; embeddings may be extrapolated. "
-            "Shorten the temporal window to bring frame spacing back into range.",
-            UserWarning,
-            stacklevel=2,
-        )
-    return meta
+def _resolved_regime(model_config: dict[str, Any] | None) -> TemporalRegime:
+    """Prithvi's regime with the configured frame cap and spacing limit."""
+    return replace(
+        _PRITHVI_REGIME,
+        max_frames=_resolve_max_frames(model_config),
+        max_gap_days=_resolve_max_frame_stride_days(),
+    )
 
 
 def _normalize_prithvi_variant(variant: Any) -> str:
@@ -480,8 +463,7 @@ def _fetch_s2_prithvi6_tchw(
 ) -> np.ndarray:
     """Fetch an S2 6-band time series as raw float32 [T,6,H,W] in [0,10000].
 
-    Bins align with ``temporal_frame_midpoints`` (both use the shared
-    ``split_date_range``), so frame ``i`` corresponds to midpoint date ``i``.
+    One frame per equal sub-window of *temporal*, in time order.
     """
     return _fetch_multiframe_patch_raw_tchw(
         provider,
@@ -512,7 +494,27 @@ def _prithvi_standardize(raw: np.ndarray) -> np.ndarray:
     return z.astype(np.float32)
 
 
-def _drop_duplicate_frames(x_tchw: np.ndarray, dates: list[str]) -> tuple[np.ndarray, list[str]]:
+def _series_with_timeline(
+    raw: np.ndarray, t: TemporalSpec, *, where: str = ""
+) -> tuple[np.ndarray, FrameTimeline]:
+    """A provided CHW (one frame, never duplicated) or TCHW input as [T,6,H,W] plus its dates."""
+    arr = np.asarray(raw, dtype=np.float32)
+    if arr.ndim == 3 and arr.shape[0] == 6:
+        raw_tchw = arr[np.newaxis]
+    elif arr.ndim == 4 and arr.shape[1] == 6:
+        raw_tchw = arr
+    else:
+        raise ModelError(
+            f"input_chw must be CHW or TCHW with 6 bands for prithvi, "
+            f"got {getattr(raw, 'shape', None)}{where}"
+        )
+    timeline = resolve_frame_timeline(t, n_frames=int(raw_tchw.shape[0]), regime=_PRITHVI_REGIME)
+    return raw_tchw, timeline
+
+
+def _drop_duplicate_frames(
+    x_tchw: np.ndarray, timeline: FrameTimeline
+) -> tuple[np.ndarray, FrameTimeline]:
     """Collapse bit-identical frames, keeping first occurrence and its date.
 
     The provider back-fills empty sub-windows with the whole-window composite,
@@ -521,15 +523,17 @@ def _drop_duplicate_frames(x_tchw: np.ndarray, dates: list[str]) -> tuple[np.nda
     """
     if x_tchw.ndim != 4:
         raise ModelError(f"Expected [T,C,H,W], got {getattr(x_tchw, 'shape', None)}")
+    if len(timeline.dates) != int(x_tchw.shape[0]):
+        raise ModelError(f"{len(timeline.dates)} frame dates for {int(x_tchw.shape[0])} frames.")
     kept: list[np.ndarray] = []
-    kept_dates: list[str] = []
+    kept_idx: list[int] = []
     for i in range(int(x_tchw.shape[0])):
         frame = x_tchw[i]
         if any(np.array_equal(frame, k) for k in kept):
             continue
         kept.append(frame)
-        kept_dates.append(dates[i] if i < len(dates) else dates[-1])
-    return np.stack(kept, axis=0).astype(np.float32), kept_dates
+        kept_idx.append(i)
+    return np.stack(kept, axis=0).astype(np.float32), timeline.take(kept_idx)
 
 
 def _prepare_prithvi_tchw(
@@ -1016,6 +1020,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
     # The TL checkpoints condition on location coords derived from the request
     # geometry, so a request without a spatial must be refused.
     _requires_georef = True
+    _temporal_regime = _PRITHVI_REGIME
     DEFAULT_MODEL_KEY = "prithvi_eo_v2_100_tl"
     DEFAULT_IMAGE_SIZE = 224
     DEFAULT_IMAGE_SCALE_M = 30  # notebook used 30m
@@ -1309,7 +1314,8 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         # coords: use temporal mid-date and ROI center (EPSG:4326).
         lon, lat = _spatial_center_lon_lat(spatial)
 
-        date_str = temporal_midpoint_str(t)
+        timeline = resolve_frame_timeline(t, n_frames=1, regime=_PRITHVI_REGIME)
+        date_str = timeline.dates[0]
 
         tokens = _prithvi_forward_tokens(
             model,
@@ -1339,6 +1345,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 "coords_encoding": coords_encoding,
                 "num_frames": num_frames,
                 "input_hw": (int(x_chw.shape[1]), int(x_chw.shape[2])),
+                **timeline.meta(),
                 **_PRITHVI_NORM_META,
                 **prep_meta,
                 **check_meta,
@@ -1399,20 +1406,11 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 n_frames=requested,
                 sensor=sensor,
             )
-            dates = list(_temporal_frame_midpoints(t, requested))
+            timeline = resolve_frame_timeline(
+                t, n_frames=int(raw_tchw.shape[0]), regime=_PRITHVI_REGIME
+            )
         else:
-            arr = np.asarray(input_chw, dtype=np.float32)
-            if arr.ndim == 3 and arr.shape[0] == 6:
-                raw_tchw = arr[np.newaxis]  # treat as a single frame, never duplicated
-                dates = [temporal_midpoint_str(t) or "2022-07-01"]
-            elif arr.ndim == 4 and arr.shape[1] == 6:
-                raw_tchw = arr
-                dates = list(_temporal_frame_midpoints(t, int(arr.shape[0])))
-            else:
-                raise ModelError(
-                    f"input_chw must be CHW or TCHW with 6 bands for prithvi, "
-                    f"got {getattr(input_chw, 'shape', None)}"
-                )
+            raw_tchw, timeline = _series_with_timeline(input_chw, t)
 
         # Frame diversity of the fetched/provided series before duplicate frames are
         # collapsed below — captured on both paths (the tiled path feeds back-filled
@@ -1423,7 +1421,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         )
 
         x_tchw = _prithvi_standardize(raw_tchw)
-        x_tchw, dates = _drop_duplicate_frames(x_tchw, dates)
+        x_tchw, timeline = _drop_duplicate_frames(x_tchw, timeline)
         x_tchw, prep_meta = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)
         n_frames = int(x_tchw.shape[0])
 
@@ -1438,9 +1436,11 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
 
         lon, lat = _spatial_center_lon_lat(spatial)
         tokens = _prithvi_forward_tokens_multiframe(
-            model, x_tchw, lon=lon, lat=lat, date_strs=dates, device=dev
+            model, x_tchw, lon=lon, lat=lat, date_strs=list(timeline.dates), device=dev
         )
-        spacing_meta = _temporal_spacing_meta(dates, max_stride_days=max_stride_days)
+        spacing_meta = check_frame_timeline(
+            timeline, _resolved_regime(model_config), model="Prithvi"
+        )
 
         meta = base_meta(
             model_name=self.model_name,
@@ -1456,7 +1456,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                 "num_frames": n_frames,
                 "requested_frames": int(requested),
                 **diversity_meta,
-                "frame_dates": tuple(dates),
+                **timeline.meta(),
                 "frame_stride_days_min": int(stride_days),
                 "frame_stride_days_max": int(max_stride_days),
                 "coords_lonlat": (float(lon), float(lat)),
@@ -1637,7 +1637,8 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
             shape_preps.append(item_prep.get("shape_prep"))
             lon_lat.append(_spatial_center_lon_lat(spatials[i]))
 
-        date_str = temporal_midpoint_str(t) or "2022-07-01"
+        timeline = resolve_frame_timeline(t, n_frames=1, regime=_PRITHVI_REGIME)
+        date_str = timeline.dates[0]
         shape_groups: dict[tuple[int, int, int], list[int]] = {}
         for i, x in enumerate(x_prepared):
             shape_groups.setdefault(tuple(x.shape), []).append(i)
@@ -1691,6 +1692,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                             "batch_infer": True,
                             "input_override": True,
                             "shape_prep": shape_preps[i],
+                            **timeline.meta(),
                             **_PRITHVI_NORM_META,
                             **wmeta,
                         },
@@ -1746,27 +1748,16 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
         # Prepare each item to (T_eff, 6, H, W) + per-frame dates.
         prepared: list[np.ndarray] = []
         shape_preps: list[dict[str, Any] | None] = []
-        item_dates: list[list[str]] = []
+        item_timelines: list[FrameTimeline] = []
         lon_lat: list[tuple[float, float]] = []
         for i, raw in enumerate(input_chws):
-            arr = np.asarray(raw, dtype=np.float32)
-            if arr.ndim == 3 and arr.shape[0] == 6:
-                raw_tchw = arr[np.newaxis]
-                dates = [temporal_midpoint_str(t) or "2022-07-01"]
-            elif arr.ndim == 4 and arr.shape[1] == 6:
-                raw_tchw = arr
-                dates = list(_temporal_frame_midpoints(t, int(arr.shape[0])))
-            else:
-                raise ModelError(
-                    f"input_chw must be CHW or TCHW with 6 bands for prithvi, "
-                    f"got {getattr(arr, 'shape', None)} at index={i}"
-                )
+            raw_tchw, timeline = _series_with_timeline(raw, t, where=f" at index={i}")
             x_tchw = _prithvi_standardize(raw_tchw)
-            x_tchw, dates = _drop_duplicate_frames(x_tchw, dates)
+            x_tchw, timeline = _drop_duplicate_frames(x_tchw, timeline)
             x_tchw, item_prep = _prepare_prithvi_tchw(x_tchw, fill_value=_PRITHVI_NODATA_FLOAT)
             prepared.append(x_tchw)
             shape_preps.append(item_prep.get("shape_prep"))
-            item_dates.append(dates)
+            item_timelines.append(timeline)
             lon_lat.append(_spatial_center_lon_lat(spatials[i]))
 
         # Group by full prepared shape (T,H,W) so each batch shares num_frames.
@@ -1796,7 +1787,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     model,
                     xb,
                     lon_lat_batch=[lon_lat[i] for i in chunk_ids],
-                    date_strs_batch=[item_dates[i] for i in chunk_ids],
+                    date_strs_batch=[list(item_timelines[i].dates) for i in chunk_ids],
                     device=dev,
                 )
                 if len(toks_list) != len(chunk_ids):
@@ -1807,9 +1798,10 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                     tokens = toks_list[j]
                     lon, lat = lon_lat[i]
                     x_item = prepared[i]
-                    spacing_meta = _temporal_spacing_meta(
-                        item_dates[i],
-                        max_stride_days=max_stride_days,
+                    spacing_meta = check_frame_timeline(
+                        item_timelines[i],
+                        _resolved_regime(model_config),
+                        model="Prithvi",
                         label=f"spatial index {i}",
                     )
                     meta = base_meta(
@@ -1824,7 +1816,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
                             "temporal_range": (t.start, t.end),
                             "temporal_mode": "multi",
                             "num_frames": n_frames,
-                            "frame_dates": tuple(item_dates[i]),
+                            **item_timelines[i].meta(),
                             "frame_stride_days_min": int(stride_days),
                             "frame_stride_days_max": int(max_stride_days),
                             "coords_lonlat": (float(lon), float(lat)),

@@ -90,6 +90,17 @@ One case puts ordering in your hands: if you bypass fetching and pass your own a
 
 ---
 
+## Frame dates
+
+Each time-encoding model stamps every frame with a date (the "Per-frame time encoding" column above). They all take it from one place, `rs_embed.tools.temporal.resolve_frame_timeline`, and record it as `meta["frame_dates"]` with `meta["frame_dates_source"]`:
+
+- `"window"`: derived from the window. Each frame is dated at the midpoint of its sub-window (`olmoearth`: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.
+- `"acquisition"`: the dates declared for your own imagery with `TemporalSpec.at(...)` (see [Bring Your Own Data](user_data.md)). Provider fetches do not accept them yet.
+
+Declared dates are compared with the model's pretraining regime: more frames than it saw (`meta["frame_count_out_of_range"]`) or, for `prithvi`, frames further apart than 184 days (`meta["temporal_spacing_out_of_range"]`) emit a `UserWarning` but are not refused.
+
+---
+
 ## Cost
 
 `multi` fetches **one composite per frame** from the provider (e.g. GEE), so a multi-month/-year window costs up to `T`× the fetches/time of a single composite — up to **12×** for `olmoearth`/`galileo`, **4×** for `prithvi`. This matters most for large `export_batch` runs over many points. To control it:

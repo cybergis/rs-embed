@@ -25,6 +25,7 @@ from rs_embed.core.products import ProductShiftWarning, collection_for_product
 from rs_embed.core.specs import ModelInputSpec, OutputSpec, PointBuffer, TemporalSpec
 from rs_embed.embedders.base import EmbedderBase
 from rs_embed.embedders.catalog import MODEL_SPECS
+from rs_embed.tools.temporal import TemporalRegime
 
 S2 = "COPERNICUS/S2_SR_HARMONIZED"
 _POINT = PointBuffer(lon=-88.2, lat=40.1, buffer_m=320)
@@ -69,6 +70,13 @@ class _MockFromDataEmbedder(EmbedderBase):
             data=np.arange(4, dtype=np.float32),
             meta={"model": self.model_name, "output": output.mode, "temporal": temporal},
         )
+
+
+class _MockTimeEncodingFromDataEmbedder(_MockFromDataEmbedder):
+    """Declares that its forward pass encodes acquisition time."""
+
+    model_name = "mock_from_data_time"
+    _temporal_regime = TemporalRegime(anchor="mid")
 
 
 class _MockL1CFromDataEmbedder(_MockFromDataEmbedder):
@@ -168,6 +176,7 @@ def register_mocks():
     registry.register("mock_from_data_tiled")(_MockTiledFromDataEmbedder)
     registry.register("mock_from_data_flex")(_MockFlexTiledEmbedder)
     registry.register("mock_from_data_l1c")(_MockL1CFromDataEmbedder)
+    registry.register("mock_from_data_time")(_MockTimeEncodingFromDataEmbedder)
     registry.register("mock_from_data_l1c_grid")(_MockL1CGridFromDataEmbedder)
     _MockChunkTrackingEmbedder.seen_chunk_sizes = []
     _MockTiledFromDataEmbedder.seen_input_shapes = []
@@ -244,6 +253,29 @@ def test_provider_entry_points_refuse_frame_dates():
         inspect_provider_patch(
             spatial=_POINT, temporal=t, sensor=SensorSpec(collection=S2, bands=("B4",))
         )
+
+
+def _series_userdata(n_frames, temporal):
+    one = _twelve_band_userdata(temporal=None)
+    return UserData(
+        data=np.stack([one.data] * n_frames),
+        collection="s2",
+        spatial=_POINT,
+        bands=one.bands,
+        temporal=temporal,
+    )
+
+
+def test_series_without_frame_dates_warns_a_time_encoding_model():
+    window = TemporalSpec.range("2022-04-01", "2022-10-01")
+    with pytest.warns(UserWarning, match=r"3-frame UserData declares only a time window"):
+        get_embedding_from_data("mock_from_data_time", _series_userdata(3, window))
+    dated = TemporalSpec.at("2022-04-03", "2022-05-03", "2022-06-03")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        get_embedding_from_data("mock_from_data_time", _series_userdata(3, dated))
+        # a model that does not encode time has nothing to misdate
+        get_embedding_from_data("mock_from_data", _series_userdata(3, window))
 
 
 def test_user_input_meta_records_declaration_and_selection():

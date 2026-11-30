@@ -22,6 +22,7 @@ loudly during development instead of accruing silently:
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 
@@ -116,6 +117,35 @@ def test_describe_minimal_schema(model_id):
     outputs = desc["output"]
     assert isinstance(outputs, list) and outputs, f"{model_id}: 'output' must be a non-empty list"
     assert set(outputs) <= {"pooled", "grid"}, f"{model_id}: unknown outputs {outputs}"
+
+
+# Derive a date from the temporal window directly, bypassing the frame timeline.
+_WINDOW_DATE_HELPERS = re.compile(
+    r"\b(temporal_frame_midpoints|temporal_midpoint_str|midpoint_date|split_temporal_range)\b"
+)
+
+
+def test_time_encoding_embedders_take_frame_dates_from_the_shared_timeline():
+    """A model that encodes acquisition time takes every frame date from
+    ``tools.temporal.resolve_frame_timeline``.
+
+    Each model used to derive dates from (window, T) on its own, so frames of
+    user data with known acquisition dates were stamped with evenly spaced
+    window dates instead. Models keep only the date -> encoding conversion.
+    """
+    offenders, missing = [], []
+    for model_id in sorted(MODEL_SPECS):
+        cls = get_embedder_cls(model_id)
+        if getattr(cls, "_temporal_regime", None) is None:
+            continue
+        path = Path(inspect.getsourcefile(cls))
+        text = path.read_text(encoding="utf-8")
+        if found := _WINDOW_DATE_HELPERS.search(text):
+            offenders.append(f"{path.name}: {found.group(1)}")
+        if "resolve_frame_timeline" not in text:
+            missing.append(path.name)
+    assert not offenders, f"time-encoding embedders deriving dates themselves: {offenders}"
+    assert not missing, f"time-encoding embedders not using resolve_frame_timeline: {missing}"
 
 
 # Pool their own (masked or grouped) tokens over the ROI window: olmoearth

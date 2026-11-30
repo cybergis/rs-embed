@@ -51,7 +51,7 @@ from ..tools.shape import (
     square_fetch_batch,
 )
 from ..tools.spatial import square_spatial
-from ..tools.temporal import temporal_frame_midpoints
+from ..tools.temporal import TemporalRegime, check_frame_timeline, resolve_frame_timeline
 from .base import EmbedderBase
 from .config import model_config_value, resolve_config_positive_int
 from .meta import build_meta, temporal_to_range
@@ -310,11 +310,9 @@ def _resolve_anysat_runtime_config(
     }
 
 
-def _frame_doy0_sequence(temporal: TemporalSpec, *, n_frames: int) -> np.ndarray:
-    mids = temporal_frame_midpoints(temporal, max(1, int(n_frames)))
-    if not mids:
-        return np.full((max(1, int(n_frames)),), 182, dtype=np.int64)
-    return np.array([_doy0_from_iso(v) for v in mids], dtype=np.int64)
+def _doy0_from_dates(dates: tuple[str, ...]) -> np.ndarray:
+    """AnySat 0-based day of year of each frame date."""
+    return np.array([_doy0_from_iso(d) for d in dates], dtype=np.int64)
 
 
 def _fetch_s2_10_raw_tchw(
@@ -615,6 +613,8 @@ class AnySatEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
+    # Frames are dated by day of year (bin midpoints when derived from a window).
+    _temporal_regime = TemporalRegime(anchor="mid")
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_FRAMES = 8
     _allow_auto_backend = True
@@ -754,17 +754,18 @@ class AnySatEmbedder(EmbedderBase):
                 sensor=ss,
                 n_frames=n_frames,
             )
+            source_frames = int(raw_tchw.shape[0])
         else:
             # Preserve a provided time series' own T (the prefetch may have
             # fetched a different frame count than the runtime config): the
             # date encodings below follow raw_tchw.shape[0], so truncating to
             # n_frames here would misalign frames against their dates.
             raw = np.asarray(input_chw)
-            coerce_frames = int(raw.shape[0]) if raw.ndim == 4 else n_frames
+            source_frames = int(raw.shape[0]) if raw.ndim == 4 else 1
             raw_tchw = _coerce_input_to_tchw(
                 input_chw,
                 expected_channels=10,
-                n_frames=coerce_frames,
+                n_frames=source_frames if raw.ndim == 4 else n_frames,
                 model_name="anysat",
             )
 
@@ -775,7 +776,12 @@ class AnySatEmbedder(EmbedderBase):
             n_distinct=count_distinct_frames(raw_tchw),
         )
 
-        doy0_values = _frame_doy0_sequence(t, n_frames=int(raw_tchw.shape[0]))
+        # A single frame repeated into a series keeps its one date on every copy.
+        timeline = resolve_frame_timeline(t, n_frames=source_frames, regime=self._temporal_regime)
+        if source_frames != int(raw_tchw.shape[0]):
+            timeline = timeline.repeated(int(raw_tchw.shape[0]))
+        timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="AnySat")
+        doy0_values = _doy0_from_dates(timeline.dates)
 
         model, lmeta, dev = _load_anysat(
             model_size=model_size,
@@ -849,6 +855,8 @@ class AnySatEmbedder(EmbedderBase):
                 "n_frames": int(raw_tchw.shape[0]),
                 **diversity_meta,
                 "doy0_values": tuple(int(v) for v in doy0_values.tolist()),
+                **timeline.meta(),
+                **timeline_meta,
                 "device": dev,
                 "hf_repo": str(runtime_cfg["hf_repo"]),
                 "hf_filename": str(runtime_cfg["hf_filename"]),

@@ -503,6 +503,23 @@ def _check_user_data_for_model(
     return idx, provenance, warning
 
 
+def _warn_on_inferred_frame_dates(model_n: str, data: UserData, *, encodes_time: bool) -> None:
+    """Warn when a time-encoding model gets a series without its acquisition dates."""
+    shape = np.shape(data.data)
+    if not encodes_time or len(shape) != 4 or int(shape[0]) < 2:
+        return
+    if data.temporal is not None and data.temporal.dates is not None:
+        return
+    warnings.warn(
+        f"Model '{model_n}' encodes each frame's acquisition date, but this "
+        f"{int(shape[0])}-frame UserData declares only a time window, so frame dates are "
+        "inferred by splitting the window evenly. Declare the real dates with "
+        "UserData(temporal=TemporalSpec.at(...)).",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
 def _prepare_user_data_inputs(
     model_n: str,
     datas: list[UserData],
@@ -513,8 +530,10 @@ def _prepare_user_data_inputs(
     arrays: list[np.ndarray] = []
     spatials: list[SpatialSpec | None] = []
     metas: list[dict[str, Any]] = []
+    encodes_time = getattr(_get_embedder_cls(model_n), "_temporal_regime", None) is not None
     for data in datas:
         data.validate()
+        _warn_on_inferred_frame_dates(model_n, data, encodes_time=encodes_time)
         spatial = _resolve_user_data_spatial(data)
         if spatial is not None:
             _validate_specs(

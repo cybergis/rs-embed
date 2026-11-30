@@ -9,6 +9,7 @@ from rs_embed.core.embedding import Embedding
 from rs_embed.core.errors import ModelError
 from rs_embed.core.specs import BBox, OutputSpec, PointBuffer, SensorSpec, TemporalSpec
 from rs_embed.embedders import onthefly_olmoearth as oe
+from rs_embed.tools.temporal import FrameTimeline
 
 # ---------------------------------------------------------------------------
 # Variant normalization
@@ -1241,11 +1242,12 @@ def test_prepare_frames_drops_nan_frames_and_aligns_timestamps():
     )
     x = np.random.uniform(0, 3000, (3, 12, 32, 32)).astype(np.float32)
     x[1] = np.nan  # empty-bin sentinel
-    out, ts, dropped, shape_meta = oe._prepare_frames(
-        x, bins=bins, modality="s2", image_size=64, patch_size=4
+    timeline = FrameTimeline(tuple(b[0] for b in bins), "window")  # bin starts
+    out, kept, dropped, shape_meta = oe._prepare_frames(
+        x, timeline=timeline, bins=bins, modality="s2", image_size=64, patch_size=4
     )
     assert out.shape == (2, 12, 64, 64)
-    assert ts == [(15, 5, 2022), (14, 7, 2022)]  # June and August bin starts
+    assert kept.dates == ("2022-06-15", "2022-08-14")  # June and August bin starts
     assert dropped == [("2022-07-15", "2022-08-14")]  # the empty middle bin
     assert shape_meta["shape_prep"]["applied"] == "none"  # 32×32 already square
 
@@ -1278,15 +1280,53 @@ def test_multi_meta_extra_records_bins_and_dropped():
 def test_prepare_frames_all_nan_raises():
     bins = (("2022-06-15", "2022-07-15"),)
     x = np.full((1, 2, 8, 8), np.nan, dtype=np.float32)
+    timeline = FrameTimeline(("2022-06-15",), "window")
     with pytest.raises(ModelError, match="All frames"):
-        oe._prepare_frames(x, bins=bins, modality="s1", image_size=32, patch_size=4)
+        oe._prepare_frames(
+            x, timeline=timeline, bins=bins, modality="s1", image_size=32, patch_size=4
+        )
 
 
-def test_prepare_frames_bin_count_mismatch_raises():
-    bins = (("2022-06-15", "2022-07-15"), ("2022-07-15", "2022-07-31"))
-    x = np.zeros((3, 12, 8, 8), dtype=np.float32)
-    with pytest.raises(ModelError, match="30-day bins"):
-        oe._prepare_frames(x, bins=bins, modality="s2", image_size=32, patch_size=4)
+def test_series_not_matching_the_30_day_bins_is_dated_by_splitting_the_window():
+    """A user series need not have one frame per 30-day bin (it used to raise)."""
+    t = TemporalSpec.range("2022-06-15", "2022-08-14")  # two 30-day bins
+    bins, stretched = oe._temporal_bins(t)
+    x = np.random.uniform(0, 3000, (3, 12, 8, 8)).astype(np.float32)
+    item = oe._prepare_input(
+        x,
+        t,
+        bins=bins,
+        stretched=stretched,
+        modality="s2",
+        image_size=32,
+        patch_size=4,
+        shape_adjust="pad",
+    )
+    assert item.mode == "multi" and item.frames.shape[0] == 3
+    # equal thirds of the 60-day window, each stamped with its start (OlmoEarth's anchor)
+    assert item.timeline == FrameTimeline(("2022-06-15", "2022-07-05", "2022-07-25"), "window")
+    assert item.sampling_meta == {}  # the frames are not the window's 30-day bins
+    assert item.date_str is None
+
+
+def test_declared_acquisition_dates_are_the_olmoearth_timestamps():
+    t = TemporalSpec.at("2022-06-02", "2022-06-12", "2022-08-25")
+    bins, stretched = oe._temporal_bins(t)
+    x = np.random.uniform(0, 3000, (3, 12, 8, 8)).astype(np.float32)
+    x[1] = np.nan  # an empty frame is dropped with its own date
+    item = oe._prepare_input(
+        x,
+        t,
+        bins=bins,
+        stretched=stretched,
+        modality="s2",
+        image_size=32,
+        patch_size=4,
+        shape_adjust="pad",
+    )
+    assert item.timestamps == [(2, 5, 2022), (25, 7, 2022)]
+    assert item.timeline.source == "acquisition"
+    assert item.dropped == [("2022-06-12", "2022-06-12")]
 
 
 def test_build_sample_multi_frame_shapes():
