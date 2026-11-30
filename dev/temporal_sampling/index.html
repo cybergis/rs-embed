@@ -1950,6 +1950,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#frame-dates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frame dates
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#cost" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2373,6 +2384,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#frame-dates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frame dates
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#cost" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2582,6 +2604,14 @@
 <p>Frames are always arranged <strong>earliest-first</strong> (chronological): <code>T=0</code> is the oldest sub-window, <code>T=N-1</code> the newest. The provider sorts imagery by acquisition time and the window splitter emits bins in ascending order, so you never sort the series yourself.</p>
 <p>Every multi-temporal model is <strong>order-sensitive</strong> — the per-frame time encoding in the <a href="#decision-table">decision table</a> means reordering the frames changes the embedding. This holds even for <code>agrifm</code>, which carries no calendar date and encodes only the frame <em>position</em>.</p>
 <p>One case puts ordering in your hands: if you bypass fetching and pass your own array via <code>input_chw</code>, a <code>(T, C, H, W)</code> stack is consumed exactly as given (never reordered), so it <strong>must be earliest-first</strong> to match the fetched convention.</p>
+<hr />
+<h2 id="frame-dates">Frame dates<a class="headerlink" href="#frame-dates" title="Permanent link">&para;</a></h2>
+<p>Each time-encoding model stamps every frame with a date (the "Per-frame time encoding" column above). They all take it from one place, <code>rs_embed.tools.temporal.resolve_frame_timeline</code>, and record it as <code>meta["frame_dates"]</code> with <code>meta["frame_dates_source"]</code>:</p>
+<ul>
+<li><code>"window"</code>: derived from the window. Each frame is dated at the midpoint of its sub-window (<code>olmoearth</code>: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.</li>
+<li><code>"acquisition"</code>: the dates declared for your own imagery with <code>TemporalSpec.at(...)</code> (see <a href="../user_data/">Bring Your Own Data</a>). Provider fetches do not accept them yet.</li>
+</ul>
+<p>Declared dates are compared with the model's pretraining regime: more frames than it saw (<code>meta["frame_count_out_of_range"]</code>) or, for <code>prithvi</code>, frames further apart than 184 days (<code>meta["temporal_spacing_out_of_range"]</code>) emit a <code>UserWarning</code> but are not refused. Their meta reports <code>temporal_sampling: "acquisition"</code> instead of the window's sampling plan, and a declared frame a model leaves out (<code>prithvi</code>: identical to an earlier frame; <code>olmoearth</code>: no valid pixels) is listed in <code>meta["dropped_frame_dates"]</code> with a <code>UserWarning</code>.</p>
 <hr />
 <h2 id="cost">Cost<a class="headerlink" href="#cost" title="Permanent link">&para;</a></h2>
 <p><code>multi</code> fetches <strong>one composite per frame</strong> from the provider (e.g. GEE), so a multi-month/-year window costs up to <code>T</code>× the fetches/time of a single composite — up to <strong>12×</strong> for <code>olmoearth</code>/<code>galileo</code>, <strong>4×</strong> for <code>prithvi</code>. This matters most for large <code>export_batch</code> runs over many points. To control it:</p>

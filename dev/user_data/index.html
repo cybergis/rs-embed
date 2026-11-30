@@ -2471,6 +2471,10 @@
 <p class="admonition-title">Multi-frame arrays</p>
 <p>A <code>[T,C,H,W]</code> array is only meaningful for time-series models (<code>galileo</code>, <code>prithvi</code>, <code>olmoearth</code>, <code>anysat</code>, <code>agrifm</code>); single-frame models reject it.</p>
 </div>
+<div class="admonition tip">
+<p class="admonition-title">Declare when each frame was acquired</p>
+<p>Pass <code>temporal=TemporalSpec.at("2022-04-03", "2022-04-13", ...)</code> with one date per frame, in frame order (a <code>[C,H,W]</code> image takes one date). Models that encode acquisition time (<code>galileo</code>, <code>prithvi</code>, <code>olmoearth</code>, <code>anysat</code>, <code>clay</code>) then encode those dates; <code>meta["frame_dates"]</code> records what they used and <code>meta["frame_dates_source"]</code> is <code>"acquisition"</code>. With only a window, a multi-frame array's dates are derived from the window (<code>"window"</code>; see <a href="../temporal_sampling/#frame-dates">Frame dates</a>), and a <code>UserWarning</code> says so — a stack of individual scenes is rarely evenly spaced.</p>
+</div>
 <hr />
 <h2 id="functions">Functions<a class="headerlink" href="#functions" title="Permanent link">&para;</a></h2>
 <h3 id="get_embedding_from_data">get_embedding_from_data<a class="headerlink" href="#get_embedding_from_data" title="Permanent link">&para;</a></h3>
@@ -2515,7 +2519,7 @@
 
 <span class="n">X</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">e</span><span class="o">.</span><span class="n">data</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">embs</span><span class="p">])</span>   <span class="c1"># [N, D] — ready for sklearn, clustering, ...</span>
 </code></pre></div>
-<p>Each item is matched independently and carries its own <code>spatial</code> / <code>temporal</code>, so one batch can mix locations, dates, and even band orders. Items sharing a temporal are dispatched together (models with true batching benefit); results always come back in input order.</p>
+<p>Each item is matched independently and carries its own <code>spatial</code> / <code>temporal</code>, so one batch can mix locations, dates, and even band orders. Items sharing a temporal (window and declared frame dates) are dispatched together (models with true batching benefit); results always come back in input order.</p>
 <div class="admonition tip">
 <p class="admonition-title">Fitting your GPU with <code>batch_size</code></p>
 <p><code>batch_size</code> caps how many items reach one model forward batch — set a small value for a small GPU. Models keep their own per-device internal default (e.g. <code>clay</code> 32 on CUDA / 4 on CPU) as a further cap, so <code>batch_size</code> lowers but does not raise a model's forward batch; to raise it, use the model's <code>RS_EMBED_&lt;MODEL&gt;_BATCH_SIZE</code> environment variable.</p>
