@@ -3237,13 +3237,18 @@ This is mainly useful when you want to choose between the model's normal resize 
 <td>Bins the window produced, and the <code>[start, end]</code> ranges dropped for lack of imagery (drop model).</td>
 </tr>
 <tr>
+<td><code>n_bins</code>, <code>frame_dates</code></td>
+<td><code>anysat</code>, <code>agrifm</code></td>
+<td>Bins the window produced, and the acquisition days of the scenes taken (a bin without a scene gives no frame).</td>
+</tr>
+<tr>
 <td><code>n_frames_requested</code>, <code>n_distinct_frames</code>, <code>n_backfilled_frames</code></td>
-<td><code>prithvi</code>, <code>galileo</code>, <code>anysat</code>, <code>agrifm</code></td>
+<td><code>prithvi</code>, <code>galileo</code></td>
 <td>Frames requested from the provider, those carrying distinct imagery, and those back-filled with the whole-window composite (duplicates).</td>
 </tr>
 </tbody>
 </table>
-<p>A <code>UserWarning</code> is emitted whenever frames were dropped (<code>olmoearth</code>) or back-filled (the others), so the degradation surfaces in interactive use as well as in metadata.</p>
+<p>A <code>UserWarning</code> is emitted whenever frames were dropped (<code>olmoearth</code>) or back-filled (<code>prithvi</code>, <code>galileo</code>), so the degradation surfaces in interactive use as well as in metadata.</p>
 <h4 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">rs_embed</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchSpec</span><span class="p">,</span> <span class="n">PointBuffer</span><span class="p">,</span> <span class="n">TemporalSpec</span><span class="p">,</span> <span class="n">get_embedding</span>
 

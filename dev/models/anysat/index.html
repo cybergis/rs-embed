@@ -2560,7 +2560,7 @@
 </tr>
 <tr>
 <td>Model config keys</td>
-<td><code>variant</code> (default: <code>base</code>; choices: <code>base</code>), <code>patch_size</code> (default: <code>1</code>), <code>grid_feature_mode</code>, <code>pooled_source</code></td>
+<td><code>variant</code> (default: <code>base</code>; choices: <code>base</code>), <code>max_frames</code> (default: <code>16</code>), <code>patch_size</code> (default: <code>1</code>), <code>grid_feature_mode</code>, <code>pooled_source</code></td>
 </tr>
 <tr>
 <td>Training alignment</td>
@@ -2570,10 +2570,10 @@
 </table>
 <div class="admonition success">
 <p class="admonition-title">AnySat In 30 Seconds</p>
-<p>AnySat is a JEPA-style foundation model designed to absorb <em>any</em> spatial resolution and <em>any</em> sensor modality, and in <code>rs-embed</code> it runs as a Sentinel-2 multi-frame path that builds its own <code>s2_dates</code> day-of-year side input from per-frame midpoints — so you are running real temporal sequence modeling, not a single composite.</p>
+<p>AnySat is a JEPA-style foundation model designed to absorb <em>any</em> spatial resolution and <em>any</em> sensor modality, and in <code>rs-embed</code> it runs as a Sentinel-2 multi-frame path: each frame is one real scene, and its <code>s2_dates</code> day-of-year side input is each scene's acquisition date — so you are running real temporal sequence modeling, not a single composite.</p>
 <p>In <code>rs-embed</code>, its most important characteristics are:</p>
 <ul>
-<li><strong>required</strong> <code>s2_dates</code> (per-frame DOY) derived from frame-bin midpoints: see <a href="#input-contract">Input Contract</a></li>
+<li>one scene per 5 days of the window (at most <code>max_frames</code>, default 16), dated by its acquisition day: see <a href="#input-contract">Input Contract</a></li>
 <li>dense sub-patch grid as the default <code>grid</code> path, denser than the usual ViT patch grid: see <a href="#output-semantics">Output Semantics</a></li>
 <li>adjustable <code>patch_size</code> (pixels per patch side, AnySat's own <code>patch_size</code> = 10 m × it) that sets the patch-token grid: see <a href="#patch-size">Patch size</a></li>
 </ul>
@@ -2594,7 +2594,7 @@
 </tr>
 <tr>
 <td><code>TemporalSpec</code></td>
-<td><code>range</code> recommended — window split into <code>T</code> sub-windows for temporal modeling</td>
+<td><code>range</code> recommended — one scene per 5-day bin of the window, at most <code>max_frames</code></td>
 </tr>
 <tr>
 <td>Default collection</td>
@@ -2606,7 +2606,7 @@
 </tr>
 <tr>
 <td>Default fetch</td>
-<td><code>scale_m=10</code>, <code>cloudy_pct=30</code>, <code>composite="median"</code>, <code>fill_value=0.0</code></td>
+<td><code>scale_m=10</code>, one UTC day per frame (no scene cloud filter), <code>fill_value=0.0</code></td>
 </tr>
 <tr>
 <td><code>input_chw</code></td>
@@ -2614,11 +2614,11 @@
 </tr>
 <tr>
 <td>Side inputs</td>
-<td><strong>required</strong> <code>s2_dates</code> <code>[1,T]</code> — auto-derived from per-frame midpoint DOY</td>
+<td><strong>required</strong> <code>s2_dates</code> <code>[1,T]</code> — the DOY of each frame's scene</td>
 </tr>
 </tbody>
 </table>
-<p><code>T</code> is controlled by <code>RS_EMBED_ANYSAT_FRAMES</code> (default <code>8</code>). AnySat's S2 branch assumes 10 m pixels: at another <code>scale_m</code> it reads the input at the wrong pixel spacing, and nothing warns about it.</p>
+<p>The window is split into <code>clamp(window_days // 5, 1, max_frames)</code> equal bins (<code>max_frames</code> default <code>16</code>, set with <code>max_frames=</code> or <code>RS_EMBED_ANYSAT_MAX_FRAMES</code>), and each bin takes its least cloudy scene by scene-wide cloud cover, cloudy or not, as AnySat's pretraining series include cloudy scenes. A bin without a scene gives no frame, so <code>T</code> can be smaller; <code>meta["frame_dates"]</code> lists the scenes taken (see <a href="../../temporal_sampling/">Temporal Sampling</a>). AnySat's S2 branch assumes 10 m pixels: at another <code>scale_m</code> it reads the input at the wrong pixel spacing, and nothing warns about it.</p>
 <hr />
 <h2 id="preprocessing-pipeline">Preprocessing Pipeline<a class="headerlink" href="#preprocessing-pipeline" title="Permanent link">&para;</a></h2>
 <div class="admonition tip">
@@ -2635,7 +2635,7 @@
 <p>The resize target (<code>RS_EMBED_ANYSAT_IMG</code>, default <code>24</code>) must be divisible by <code>patch_size</code>; otherwise the call raises a <code>ModelError</code>.</p>
 </div>
 <h3 id="normalization">Normalization<a class="headerlink" href="#normalization" title="Permanent link">&para;</a></h3>
-<p>AnySat standardizes every dataset, in pretraining and downstream alike, with fixed per-band mean/std computed once on that dataset's raw DN (upstream <code>compute_norm_vals</code>), not per sample. <code>rs-embed</code> feeds it global GEE S2 L2A composites, so by default it uses fixed global L2A statistics. Pick another mode with <code>RS_EMBED_ANYSAT_NORM</code>:</p>
+<p>AnySat standardizes every dataset, in pretraining and downstream alike, with fixed per-band mean/std computed once on that dataset's raw DN (upstream <code>compute_norm_vals</code>), not per sample. <code>rs-embed</code> feeds it global GEE S2 L2A scenes, so by default it uses fixed global L2A statistics. Pick another mode with <code>RS_EMBED_ANYSAT_NORM</code>:</p>
 <table>
 <thead>
 <tr>
@@ -2666,7 +2666,7 @@
 </tr>
 </tbody>
 </table>
-<p>On 997 EuroSAT locations fetched as four-frame 2019 summer L2A series through rs-embed's own GEE path, kNN / linear-probe accuracy (5-fold) was 0.809 / 0.871 for <code>global_l2a_stats</code>, 0.766 / 0.851 for <code>treesatai_stats</code>, 0.679 / 0.855 for <code>unit_scale</code>, and 0.593 / 0.780 for <code>per_tile_zscore</code>.</p>
+<p>On 997 EuroSAT locations fetched as four-frame 2019 summer L2A median-composite series through rs-embed's own GEE path, kNN / linear-probe accuracy (5-fold) was 0.809 / 0.871 for <code>global_l2a_stats</code>, 0.766 / 0.851 for <code>treesatai_stats</code>, 0.679 / 0.855 for <code>unit_scale</code>, and 0.593 / 0.780 for <code>per_tile_zscore</code>.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
@@ -2694,9 +2694,9 @@
 </thead>
 <tbody>
 <tr>
-<td><code>RS_EMBED_ANYSAT_FRAMES</code></td>
-<td><code>8</code></td>
-<td>Number of temporal frames <code>T</code></td>
+<td><code>RS_EMBED_ANYSAT_MAX_FRAMES</code></td>
+<td><code>16</code></td>
+<td>Most frames per window (<code>max_frames=</code> wins); the old <code>RS_EMBED_ANYSAT_FRAMES</code> is read with a <code>FutureWarning</code></td>
 </tr>
 <tr>
 <td><code>RS_EMBED_ANYSAT_IMG</code></td>
@@ -2771,8 +2771,8 @@
 </tbody>
 </table>
 <div class="admonition note">
-<p class="admonition-title">Empty sub-windows are back-filled — and surfaced</p>
-<p>AnySat always feeds a fixed <code>T</code> frames. When a sub-window has no clear scene, the provider back-fills it with the whole-window composite (a duplicate frame). This is no longer silent: <code>meta</code> records <code>n_frames_requested</code> / <code>n_distinct_frames</code> / <code>n_backfilled_frames</code>, and a <code>UserWarning</code> fires when <code>n_distinct_frames &lt; T</code>. See <a href="../../temporal_sampling/#data-availability-empty-sub-windows-are-never-silent">Temporal Sampling → Data availability</a>. Narrow/shift the window or raise <code>cloudy_pct</code> to recover genuine temporal diversity.</p>
+<p class="admonition-title">A sub-window without a scene gives no frame</p>
+<p>Nothing is back-filled: <code>T</code> is the number of bins with a scene over the ROI, <code>meta["n_bins"]</code> the number of bins, and <code>meta["frame_dates"]</code> the scenes taken. A window without any scene raises an error. See <a href="../../temporal_sampling/#data-availability-empty-sub-windows-are-never-silent">Temporal Sampling → Data availability</a>.</p>
 </div>
 <h2 id="output-semantics">Output Semantics<a class="headerlink" href="#output-semantics" title="Permanent link">&para;</a></h2>
 <p><strong><code>pooled</code></strong>: defaults to spatial pooling over AnySat's <code>patch</code> grid; pass <code>pooled_source="tile"</code> (or <code>RS_EMBED_ANYSAT_POOLED_SOURCE=tile</code>) to use the native AnySat tile embedding instead. For a rectangular ROI the tile mode mean-pools the ROI's patch tokens from the same forward (see <a href="../../spatial_roi/#pooled-output-for-an-roi-sub-window">Pooled output for an ROI sub-window</a>).</p>
@@ -2837,7 +2837,7 @@
 </code></pre></div>
 <h3 id="example-with-temporalframe-tuning-env-controlled">Example with temporal/frame tuning (env-controlled)<a class="headerlink" href="#example-with-temporalframe-tuning-env-controlled" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="c1"># Example (shell):</span>
-<span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_FRAMES</span><span class="o">=</span><span class="mi">8</span>
+<span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_MAX_FRAMES</span><span class="o">=</span><span class="mi">16</span>
 <span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_NORM</span><span class="o">=</span><span class="n">global_l2a_stats</span>
 <span class="n">export</span> <span class="n">RS_EMBED_ANYSAT_IMG</span><span class="o">=</span><span class="mi">24</span>
 </code></pre></div>

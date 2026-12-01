@@ -2550,27 +2550,27 @@
 </tr>
 <tr>
 <td><a href="../models/anysat/"><code>anysat</code></a></td>
-<td>day-of-year (0–364)</td>
-<td>dense (S2 revisit)</td>
+<td>day-of-year (0–364) of the scene</td>
+<td>single scenes at the S2 revisit</td>
 <td>— (no <code>auto</code>; always multi)</td>
-<td>fixed <code>N</code> equal frames (<code>RS_EMBED_ANYSAT_FRAMES</code>, default 8)</td>
-<td>—</td>
-<td>none — date-aware and cadence-agnostic by design</td>
+<td>one scene per bin, <code>clamp(window_days // 5, 1, max_frames)</code> equal bins</td>
+<td><strong>16</strong> (<code>max_frames</code>)</td>
+<td>none — a longer window gets longer bins, not more frames</td>
 </tr>
 <tr>
 <td><a href="../models/agrifm/"><code>agrifm</code></a></td>
 <td>none (frame order only)</td>
-<td>dense intra-season</td>
+<td>single scenes, 5-day data</td>
 <td>— (no <code>auto</code>; always multi)</td>
-<td>fixed <code>N</code> equal frames (<code>RS_EMBED_AGRIFM_FRAMES</code>, default 8)</td>
-<td>—</td>
-<td>n/a — no calendar encoding, only frame order</td>
+<td>one scene per bin, <code>clamp(window_days // 5, 1, max_frames)</code> equal bins</td>
+<td><strong>16</strong> (<code>max_frames</code>)</td>
+<td>none — a longer window gets longer bins, not more frames</td>
 </tr>
 </tbody>
 </table>
 <div class="admonition note">
-<p class="admonition-title">Why <code>anysat</code> and <code>agrifm</code> keep a fixed frame count</p>
-<p><code>anysat</code> injects each frame's real day-of-year and was trained for <em>any</em> cadence, so it doesn't need a window-derived count or an out-of-distribution warning. <code>agrifm</code> is a Video Swin model that encodes only frame <strong>order</strong> (no calendar date); it was pretrained on 3–32 frames per sequence. Both stay on a fixed <code>N</code> for provider fetches (tune via their <code>_FRAMES</code> env var); your own <code>TCHW</code> input keeps its <code>T</code>.</p>
+<p class="admonition-title">Why <code>anysat</code> and <code>agrifm</code> take one scene per frame</p>
+<p>Both were pretrained on series of single acquisitions, cloudy ones included, not on composites: AnySat on 8–114 scenes per series dated by day of year, AgriFM on 3–32 scenes of 5-day data. So each of their bins is filled with <strong>one real scene</strong>, the bin's least cloudy by scene-wide cloud cover (cloud cover only ranks the scenes, it never excludes one), and each frame is dated by that scene's acquisition day. The cap is 16 frames by default; raise it with <code>max_frames=</code> (or <code>RS_EMBED_ANYSAT_MAX_FRAMES</code> / <code>RS_EMBED_AGRIFM_MAX_FRAMES</code>). Your own <code>TCHW</code> input keeps its <code>T</code>.</p>
 </div>
 <hr />
 <h2 id="worked-examples">Worked examples<a class="headerlink" href="#worked-examples" title="Permanent link">&para;</a></h2>
@@ -2630,7 +2630,8 @@
 <p>Choosing <code>T</code> frames assumes each frame's sub-window actually contains a clear scene. When some don't (clouds, gaps in coverage, a tiny trailing bin), <code>rs-embed</code> makes the gap explicit instead of pretending the series is full. Two mechanisms, by model family:</p>
 <ul>
 <li><strong><code>olmoearth</code></strong> (drops empty bins): the empty bins are removed from the sequence, so <code>T</code> shrinks. Recorded as <code>meta["n_bins"]</code> (bins the window produced), <code>meta["n_frames"]</code> (frames encoded), and <code>meta["dropped_bins"]</code> (the dropped <code>[start, end]</code> ranges), with a <code>UserWarning</code>.</li>
-<li><strong><code>prithvi</code> / <code>galileo</code> / <code>anysat</code> / <code>agrifm</code></strong> (back-fill): the multi-frame provider fetch keeps <code>T</code> fixed by <strong>back-filling empty sub-windows with the whole-window composite</strong> (and padding short series by repeating the last frame) — i.e. duplicate frames. <code>rs-embed</code> records <code>meta["n_frames_requested"]</code>, <code>meta["n_distinct_frames"]</code>, and <code>meta["n_backfilled_frames"]</code>, and emits a <code>UserWarning</code> naming how many of the <code>T</code> sub-windows actually had distinct imagery. <code>prithvi</code> additionally <strong>collapses</strong> the duplicate frames (so its encoded <code>T</code> shrinks — see also <code>meta["requested_frames"]</code> vs <code>meta["num_frames"]</code>); the others feed the duplicate timesteps to the encoder.</li>
+<li><strong><code>anysat</code> / <code>agrifm</code></strong> (scenes): a sub-window without any scene over the ROI gives no frame, so <code>T</code> is the number of sub-windows that have one; <code>meta["n_bins"]</code> is how many the window produced and <code>meta["frame_dates"]</code> lists the scenes taken. Nothing is back-filled; a window without any scene raises an error.</li>
+<li><strong><code>prithvi</code> / <code>galileo</code></strong> (back-fill): the multi-frame provider fetch keeps <code>T</code> fixed by <strong>back-filling empty sub-windows with the whole-window composite</strong> (and padding short series by repeating the last frame) — i.e. duplicate frames. <code>rs-embed</code> records <code>meta["n_frames_requested"]</code>, <code>meta["n_distinct_frames"]</code>, and <code>meta["n_backfilled_frames"]</code>, and emits a <code>UserWarning</code> naming how many of the <code>T</code> sub-windows actually had distinct imagery. <code>prithvi</code> additionally <strong>collapses</strong> the duplicate frames (so its encoded <code>T</code> shrinks — see also <code>meta["requested_frames"]</code> vs <code>meta["num_frames"]</code>); the others feed the duplicate timesteps to the encoder.</li>
 </ul>
 <p>So <code>n_distinct_frames &lt; n_frames_requested</code> (or <code>n_frames &lt; n_bins</code> for <code>olmoearth</code>) means the window was sparser than the requested frame count — <strong>narrow/shift the window, raise <code>cloudy_pct</code>, or lower the frame count</strong> to recover genuine temporal diversity. The warning fires from the shared fetch helper, so it covers the single, tiled, batch, and export paths uniformly.</p>
 <hr />
@@ -2643,10 +2644,11 @@
 <p>Each time-encoding model stamps every frame with a date (the "Per-frame time encoding" column above). They all take it from one place, <code>rs_embed.tools.temporal.resolve_frame_timeline</code>, and record it as <code>meta["frame_dates"]</code> with <code>meta["frame_dates_source"]</code>:</p>
 <ul>
 <li><code>"window"</code>: derived from the window. Each frame is dated at the midpoint of its sub-window (<code>olmoearth</code>: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.</li>
+<li><code>"selected"</code>: the acquisition days of the scenes the fetch picked (<code>anysat</code>, <code>agrifm</code>). They travel with the fetched input, so tiles, batches and exports encode the same dates. <code>agrifm</code> does not encode dates and records them as provenance only.</li>
 <li><code>"acquisition"</code>: the dates declared with <code>TemporalSpec.at(...)</code>, for your own imagery (see <a href="../user_data/">Bring Your Own Data</a>) or for a provider fetch.</li>
 </ul>
 <h3 id="fetching-declared-dates">Fetching declared dates<a class="headerlink" href="#fetching-declared-dates" title="Permanent link">&para;</a></h3>
-<p>With <code>TemporalSpec.at(...)</code>, a provider fetch takes the declared dates as the frames, whatever the model's own sampling: window sampling options (<code>temporal_mode</code>, <code>n_frames</code>, <code>max_frames</code>, <code>RS_EMBED_*_FRAMES</code>) do not apply to them, though invalid values still raise:</p>
+<p>With <code>TemporalSpec.at(...)</code>, a provider fetch takes the declared dates as the frames, whatever the model's own sampling: window sampling options (<code>temporal_mode</code>, <code>n_frames</code>, <code>max_frames</code> and their environment variables) do not apply to them, though invalid values still raise:</p>
 <ul>
 <li>each date is fetched as its own <strong>UTC day</strong> <code>[d, d+1)</code> (GEE filters on <code>system:time_start</code>, so this is the date in Sentinel-2 product names); scenes of that day are composited with <code>SensorSpec.composite</code>;</li>
 <li>the scene-level <code>cloudy_pct</code> filter is <strong>skipped</strong>, since you chose the scene and its tile-wide cloud cover says little about your ROI. rs-embed applies <strong>no cloud mask</strong>, so a cloudy scene goes to the model as it is;</li>
@@ -2657,7 +2659,7 @@
 <p>Declared dates are compared with the model's pretraining regime: more frames than it saw (<code>meta["frame_count_out_of_range"]</code>) or, for <code>prithvi</code>, frames further apart than 184 days (<code>meta["temporal_spacing_out_of_range"]</code>) emit a <code>UserWarning</code> but are not refused. Their meta reports <code>temporal_sampling: "acquisition"</code> instead of the window's sampling plan, and a declared frame a model leaves out (<code>prithvi</code>: identical to an earlier frame; <code>olmoearth</code>: no valid pixels) is listed in <code>meta["dropped_frame_dates"]</code> with a <code>UserWarning</code>.</p>
 <hr />
 <h2 id="cost">Cost<a class="headerlink" href="#cost" title="Permanent link">&para;</a></h2>
-<p><code>multi</code> fetches <strong>one composite per frame</strong> from the provider (e.g. GEE), so a multi-month/-year window costs up to <code>T</code>× the fetches/time of a single composite — up to <strong>12×</strong> for <code>olmoearth</code>/<code>galileo</code>, <strong>4×</strong> for <code>prithvi</code>. This matters most for large <code>export_batch</code> runs over many points. To control it:</p>
+<p><code>multi</code> fetches <strong>one composite per frame</strong> from the provider (e.g. GEE), so a multi-month/-year window costs up to <code>T</code>× the fetches/time of a single composite — up to <strong>12×</strong> for <code>olmoearth</code>/<code>galileo</code>, <strong>4×</strong> for <code>prithvi</code>. <code>anysat</code> and <code>agrifm</code> first list the window's scenes (one metadata query), then fetch one day per frame, up to <code>max_frames</code> (16). This matters most for large <code>export_batch</code> runs over many points. To control it:</p>
 <ul>
 <li>pass <code>temporal_mode="single"</code> to force one composite regardless of window length;</li>
 <li>or narrow the window so <code>auto</code> resolves to fewer frames.</li>

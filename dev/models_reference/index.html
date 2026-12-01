@@ -2458,7 +2458,7 @@
 <h3 id="multi-frame-semantics">Multi-frame Semantics<a class="headerlink" href="#multi-frame-semantics" title="Permanent link">&para;</a></h3>
 <p>This section only matters for adapters that construct multi-frame inputs from one requested time window.</p>
 <p>Shared behavior for current multi-frame adapters (<code>agrifm</code>, <code>anysat</code>, <code>galileo</code>):</p>
-<p>All three split <code>TemporalSpec.range(start, end)</code> into <code>T</code> equal end-exclusive sub-windows and composite each sub-window into one frame. If a sub-window has no valid observation, the provider path reuses a fallback composite so frame count stays stable; declared acquisition dates (<code>TemporalSpec.at</code>) are never back-filled. User-provided inputs keep their own frame count: a <code>TCHW</code> series is used as given and a <code>CHW</code> image is one frame (<code>T=1</code>), as the upstream models take single images. Frame compositing follows <code>SensorSpec.composite</code>, with <code>median</code> as the default and <code>mosaic</code> as the main alternative.</p>
+<p><code>galileo</code> splits <code>TemporalSpec.range(start, end)</code> into <code>T</code> equal end-exclusive sub-windows and composites each sub-window into one frame (following <code>SensorSpec.composite</code>, <code>median</code> by default); a sub-window without a valid observation reuses a fallback composite so the frame count stays stable. <code>agrifm</code> and <code>anysat</code> split the window into one bin per 5 days (at most <code>max_frames</code>, default 16) and take each bin's least cloudy scene by scene-wide cloud cover, cloudy or not; a bin without a scene gives no frame. Declared acquisition dates (<code>TemporalSpec.at</code>) are never back-filled. User-provided inputs keep their own frame count: a <code>TCHW</code> series is used as given and a <code>CHW</code> image is one frame (<code>T=1</code>), as the upstream models take single images.</p>
 <p>Per-model temporal packaging:</p>
 <table>
 <thead>
@@ -2472,15 +2472,15 @@
 <tbody>
 <tr>
 <td><code>agrifm</code></td>
-<td><code>RS_EMBED_AGRIFM_FRAMES</code> (<code>8</code>)</td>
+<td><code>max_frames</code> / <code>RS_EMBED_AGRIFM_MAX_FRAMES</code> (cap <code>16</code>)</td>
 <td>none (uses <code>TCHW</code> directly)</td>
-<td>Temporal information is encoded only in the frame stack.</td>
+<td>Temporal information is encoded only in the frame stack; the scenes' dates are recorded in <code>meta["frame_dates"]</code>.</td>
 </tr>
 <tr>
 <td><code>anysat</code></td>
-<td><code>RS_EMBED_ANYSAT_FRAMES</code> (<code>8</code>)</td>
+<td><code>max_frames</code> / <code>RS_EMBED_ANYSAT_MAX_FRAMES</code> (cap <code>16</code>)</td>
 <td><code>s2_dates</code> (per-frame DOY, <code>0..364</code>)</td>
-<td>DOY values are derived from each frame bin midpoint date.</td>
+<td>DOY values are each scene's acquisition date.</td>
 </tr>
 <tr>
 <td><code>galileo</code></td>
@@ -2661,7 +2661,7 @@
 </tr>
 <tr>
 <td><code>anysat</code></td>
-<td><code>RS_EMBED_ANYSAT_IMG</code>, <code>RS_EMBED_ANYSAT_PATCH_SIZE</code>, <code>RS_EMBED_ANYSAT_NORM</code>, <code>RS_EMBED_ANYSAT_FRAMES</code>, <code>RS_EMBED_ANYSAT_GRID_MODE</code>, <code>RS_EMBED_ANYSAT_POOLED_SOURCE</code></td>
+<td><code>RS_EMBED_ANYSAT_IMG</code>, <code>RS_EMBED_ANYSAT_PATCH_SIZE</code>, <code>RS_EMBED_ANYSAT_NORM</code>, <code>RS_EMBED_ANYSAT_MAX_FRAMES</code>, <code>RS_EMBED_ANYSAT_GRID_MODE</code>, <code>RS_EMBED_ANYSAT_POOLED_SOURCE</code></td>
 </tr>
 <tr>
 <td><code>galileo</code></td>
@@ -2701,7 +2701,7 @@
 </tr>
 <tr>
 <td><code>agrifm</code></td>
-<td><code>RS_EMBED_AGRIFM_IMG</code>, <code>RS_EMBED_AGRIFM_NORM</code>, <code>RS_EMBED_AGRIFM_FRAMES</code></td>
+<td><code>RS_EMBED_AGRIFM_IMG</code>, <code>RS_EMBED_AGRIFM_NORM</code>, <code>RS_EMBED_AGRIFM_MAX_FRAMES</code></td>
 </tr>
 <tr>
 <td><code>satvision</code></td>
