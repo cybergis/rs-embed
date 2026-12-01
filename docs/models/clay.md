@@ -80,7 +80,7 @@ Clay's encoder input is a *datacube*, not a bare image. The adapter assembles it
 | `gsd`        | `sensor.scale_m`          | scalar; scales the 2-D sin/cos position encoding                |
 | `waves`      | Clay metadata per band    | central wavelengths (µm) → dynamic patch-embedding weights      |
 
-A median composite has no acquisition hour, so the hour term is encoded at `0` (midnight), matching date-only usage in the official tutorials.
+The image's date (the window midpoint, or the date declared with `TemporalSpec.at`) has no time of day, so the hour term is encoded at `12` (noon): optical scenes are taken in daylight, and midnight would place every image at an hour no scene has.
 
 ---
 

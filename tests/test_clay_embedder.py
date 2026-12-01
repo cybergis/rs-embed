@@ -74,7 +74,7 @@ def test_clay_timestamp_encoding_matches_official_recipe():
     assert vec.shape == (4,)
     np.testing.assert_allclose(vec[0], math.sin(week), rtol=1e-6)
     np.testing.assert_allclose(vec[1], math.cos(week), rtol=1e-6)
-    # midnight midpoint -> hour encoding is (sin 0, cos 0) = (0, 1)
+    # a datetime at 00:00 -> hour encoding is (sin 0, cos 0) = (0, 1)
     np.testing.assert_allclose(vec[2:], [0.0, 1.0], atol=1e-7)
 
 
@@ -103,8 +103,15 @@ def test_clay_time_vec_from_year_temporal():
 def test_clay_time_vec_uses_the_declared_acquisition_date():
     vec, timeline = _clay_time_vec(TemporalSpec.at("2021-03-10"))
     assert timeline.dates == ("2021-03-10",) and timeline.source == "acquisition"
-    # week 10 of 52 on the unit circle; hour 0
+    # week 10 of 52 on the unit circle
     assert np.allclose(vec[:2], [np.sin(10 * 2 * np.pi / 52), np.cos(10 * 2 * np.pi / 52)])
+
+
+@pytest.mark.parametrize("temporal", [TemporalSpec.year(2021), TemporalSpec.at("2021-03-10")])
+def test_clay_time_vec_encodes_a_date_at_noon(temporal):
+    vec, _ = _clay_time_vec(temporal)
+    # hour 12 of 24 is half a turn: (sin pi, cos pi) = (0, -1)
+    np.testing.assert_allclose(vec[2:], [0.0, -1.0], atol=1e-7)
 
 
 # -----------------------------
