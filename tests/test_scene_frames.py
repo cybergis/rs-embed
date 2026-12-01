@@ -253,7 +253,7 @@ def test_export_configs_carry_the_output_revision():
     from rs_embed.tools.export_requests import resolve_export_model_configs
 
     configs, _ = resolve_export_model_configs(
-        models=["anysat", "agrifm", "clay"],
+        models=["anysat", "agrifm", "prithvi", "clay"],
         backend_n="gee",
         temporal=_SUMMER,
         output=OutputSpec.pooled(),
@@ -261,4 +261,9 @@ def test_export_configs_carry_the_output_revision():
         fetch=None,
         modality=None,
     )
-    assert {c.name: c.output_revision for c in configs} == {"anysat": 1, "agrifm": 1, "clay": 0}
+    assert {c.name: c.output_revision for c in configs} == {
+        "anysat": 1,
+        "agrifm": 1,
+        "prithvi": 1,
+        "clay": 0,
+    }

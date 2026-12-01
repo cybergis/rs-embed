@@ -682,6 +682,8 @@ def _galileo_forward(
 
 @register("galileo")
 class GalileoEmbedder(EmbedderBase):
+    # Since 0.4.0: S2 L1C with official_stats normalization by default.
+    _output_revision = 1
     # Square-input model: marks it for the API tiling path (its own fetch_input
     # squares the ROI for the single-input case and skips it when tiling).
     _requires_square_input = True

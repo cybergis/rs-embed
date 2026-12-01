@@ -683,6 +683,9 @@ class DOFAEmbedder(EmbedderBase):
       - OutputSpec.grid():   (D, Ht, Wt) token grid, usually 14x14 for 224/patch16
     """
 
+    # Since 0.4.0: S2 L1C, scaled as SatlasPretrain (L2A input too).
+    _output_revision = 1
+
     # DOFA needs a square token grid → base.fetch_input enlarges a rectangular
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True

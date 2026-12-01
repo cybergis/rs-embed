@@ -1033,6 +1033,9 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
       - grid: token map [D,H,W] (exclude CLS if present)
     """
 
+    # Since 0.4.0: S2 standardized with the pretraining mean/std.
+    _output_revision = 1
+
     # Prithvi's grid reshape needs a square token grid → enlarge a rectangular
     # ROI to a square of real imagery (base.fetch_input for the single-frame
     # path; the multi-frame fetch_input below for multi) and crop back to the ROI.

@@ -596,7 +596,7 @@ class AnySatEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
-    # 1: one picked scene per frame instead of 8 equal-bin median composites.
+    # Since 0.4.0: fixed-statistics normalization; one picked scene per frame.
     _output_revision = 1
     # Frames are dated by day of year: a fetched scene by its acquisition, a
     # provided series without dates by bin midpoints of the window.
