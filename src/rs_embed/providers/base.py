@@ -1,12 +1,23 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from ..core.errors import ProviderError
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
+
+
+class Acquisition(NamedTuple):
+    """One UTC day a collection imaged the ROI (:meth:`ProviderBase.list_acquisitions`)."""
+
+    date: str
+    """UTC date, ``YYYY-MM-DD``."""
+    cloud_pct: float | None = None
+    """Scene-level cloud cover in percent (mean over the day's granules), if known."""
+    coverage: float | None = None
+    """Fraction (0..1) of the ROI the day's footprints cover, if known."""
 
 
 class ProviderBase:
@@ -205,13 +216,15 @@ class ProviderBase:
         spatial: SpatialSpec,
         temporal: TemporalSpec,
         collection: str,
-    ) -> list[tuple[str, float | None]]:
-        """List the days *collection* imaged the ROI within *temporal*.
+    ) -> list[Acquisition]:
+        """List the days *collection* imaged the ROI within *temporal*, in date order.
 
-        Returns ``(date, cloud_pct)`` pairs in date order: the UTC date
-        (``YYYY-MM-DD``) of each acquisition day and its scene-level cloud
-        cover in percent (``None`` when the collection has none). Models that
-        fetch one scene per frame pick their frames from this list.
+        Each :class:`Acquisition` gives the UTC date, the scene-level cloud
+        cover and the fraction of the ROI the day's footprints cover (plain
+        ``(date, cloud_pct[, coverage])`` tuples are accepted too). Models that
+        fetch one scene per frame (``FramePlan(frames="scene")``) pick their
+        frames from this list, so a provider serves them only if it implements
+        this.
 
         Raises
         ------

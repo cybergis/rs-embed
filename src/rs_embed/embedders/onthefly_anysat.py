@@ -39,7 +39,6 @@ from ..tools.runtime import (
 from ..tools.shape import (
     crop_grid_for_output,
     geo_roi_from_meta,
-    parallel_indexed_fetch,
     pool_for_output,
     prepare_square,
     roi_is_full,
@@ -50,10 +49,9 @@ from ..tools.temporal import (
     check_frame_timeline,
     frame_sampling_meta,
     resolve_frame_timeline,
-    scene_frame_plan,
 )
 from .base import EmbedderBase
-from .config import model_config_value, resolve_config_positive_int
+from .config import SceneFramePolicy, model_config_value, resolve_config_positive_int
 from .meta import build_meta, temporal_to_range
 from .onthefly_clay import _CLAY_S2_STATS_BY_BAND
 from .shared import grid_to_dataarray, hf_hub_download_cache_first, verify_loaded_params
@@ -304,6 +302,13 @@ def _resolve_anysat_runtime_config(
         "hf_cache_dir": hf_cache_dir,
         "hf_min_bytes": int(hf_min_bytes),
     }
+
+
+# Pretraining series are single scenes at the S2 revisit (PASTIS median gap 5
+# days), 8-114 per series.
+_SCENE_FRAMES = SceneFramePolicy(
+    "AnySat", env_var="RS_EMBED_ANYSAT_MAX_FRAMES", renamed_from="RS_EMBED_ANYSAT_FRAMES"
+)
 
 
 def _doy0_from_dates(dates: tuple[str, ...]) -> np.ndarray:
@@ -591,14 +596,12 @@ class AnySatEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
+    # Since 0.4.0: fixed-statistics normalization; one picked scene per frame.
+    _output_revision = 1
     # Frames are dated by day of year: a fetched scene by its acquisition, a
     # provided series without dates by bin midpoints of the window.
     _temporal_regime = TemporalRegime(anchor="mid")
     DEFAULT_FETCH_WORKERS = 8
-    # Pretraining series are single scenes at the S2 revisit (PASTIS median gap
-    # 5 days), 8-114 per series.
-    DEFAULT_MAX_FRAMES = 16
-    FRAME_CADENCE_DAYS = 5
     _allow_auto_backend = True
 
     input_spec = ModelInputSpec.from_product(
@@ -623,6 +626,7 @@ class AnySatEmbedder(EmbedderBase):
     )
 
     def describe(self) -> dict[str, Any]:
+        scene = _SCENE_FRAMES.describe()
         return {
             "type": "on_the_fly",
             "backend": ["provider"],
@@ -634,8 +638,7 @@ class AnySatEmbedder(EmbedderBase):
                 "variant": "base",
                 "patch_size": _DEFAULT_PATCH_SIZE,
                 "image_size": self.input_spec.image_size,
-                "max_frames": self.DEFAULT_MAX_FRAMES,
-                "frame_cadence_days": self.FRAME_CADENCE_DAYS,
+                **scene["defaults"],
                 "scale_m": self.input_spec.scale_m,
                 "composite": self.input_spec.composite,
                 "normalization": _DEFAULT_NORM_MODE,
@@ -648,14 +651,7 @@ class AnySatEmbedder(EmbedderBase):
                     "default": "base",
                     "choices": ["base"],
                 },
-                "max_frames": {
-                    "type": "int",
-                    "default": self.DEFAULT_MAX_FRAMES,
-                    "description": (
-                        "Most frames taken from a window: one scene per "
-                        f"{self.FRAME_CADENCE_DAYS} days of the window, up to this many."
-                    ),
-                },
+                **scene["model_config"],
                 "patch_size": {
                     "type": "int",
                     "default": _DEFAULT_PATCH_SIZE,
@@ -677,9 +673,7 @@ class AnySatEmbedder(EmbedderBase):
             },
             "notes": [
                 "AnySat expects S2 time-series + day-of-year dates.",
-                "Each frame is one S2 scene: the window is split into one bin per "
-                f"{self.FRAME_CADENCE_DAYS} days (at most max_frames) and each bin's least "
-                "cloudy scene is taken, cloudy or not; a bin without a scene gives no frame.",
+                scene["note"],
                 "Day of year is each scene's acquisition date.",
                 "Loads AnySat from a vendored local runtime and optional Hugging Face checkpoint.",
                 "grid output defaults to AnySat output='dense'; pooled defaults to patch-grid pooling but can opt into native tile output.",
@@ -694,18 +688,8 @@ class AnySatEmbedder(EmbedderBase):
     def sample_frames(
         self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
     ) -> FramePlan:
-        """One picked scene per ``FRAME_CADENCE_DAYS`` of the window, at most ``max_frames``."""
-        max_frames = resolve_config_positive_int(
-            model_config,
-            "max_frames",
-            env_var="RS_EMBED_ANYSAT_MAX_FRAMES",
-            renamed_from="RS_EMBED_ANYSAT_FRAMES",
-            default=self.DEFAULT_MAX_FRAMES,
-            model_name="AnySat",
-        )
-        return scene_frame_plan(
-            temporal, max_frames=max_frames, cadence_days=self.FRAME_CADENCE_DAYS
-        )
+        """One picked scene per 5 days of the window, at most ``max_frames`` (16)."""
+        return _SCENE_FRAMES.plan(temporal, model_config)
 
     @staticmethod
     def _resolve_fetch_workers(n_items: int) -> int:
@@ -749,14 +733,9 @@ class AnySatEmbedder(EmbedderBase):
         patch_size_m = int(runtime_cfg["patch_size_m"])
 
         if input_chw is None:
-            fr = self.fetch_input(
-                self._get_provider(backend),
-                spatial=spatial,
-                temporal=t,
-                sensor=ss,
-                model_config=model_config,
+            fr = self._fetch_own_input(
+                backend, spatial=spatial, temporal=t, sensor=ss, model_config=model_config
             )
-            assert fr is not None
             input_chw, fetch_meta = fr.data, fr.meta
         # The fetch-square ROI window (the output is cropped back to it) and the
         # picked scenes' dates, from our own fetch or the API/export prefetch.
@@ -857,7 +836,9 @@ class AnySatEmbedder(EmbedderBase):
                 "n_frames": int(raw_tchw.shape[0]),
                 **diversity_meta,
                 "doy0_values": tuple(int(v) for v in doy0_values.tolist()),
-                **frame_sampling_meta(timeline, plan.meta),
+                # The scene plan describes the frames only when they are its
+                # picked scenes (or declared dates), not a provided series.
+                **(frame_sampling_meta(timeline, plan.meta) if timeline.source != "window" else {}),
                 **timeline.meta(),
                 **timeline_meta,
                 "device": dev,
@@ -911,36 +892,15 @@ class AnySatEmbedder(EmbedderBase):
         if not is_provider_backend(backend, allow_auto=True):
             raise ModelError("anysat expects a provider backend (or 'auto').")
 
-        t = temporal_to_range(temporal)
-        ss = self.resolve_input_sensor(sensor)
-        provider = self._get_provider(backend)
         # Validate the runtime config before fetching anything.
         _resolve_anysat_runtime_config(model_config=model_config)
-
-        # Fetch each ROI as the direct path does, then embed it with its fetch
-        # meta (ROI window, picked scene dates).
-        fetched = parallel_indexed_fetch(
-            len(spatials),
-            lambda i: self.fetch_input(
-                provider,
-                spatial=spatials[i],
-                temporal=t,
-                sensor=ss,
-                model_config=model_config,
-            ),
+        return self._get_embeddings_batch_via_fetch_input(
+            spatials=spatials,
+            temporal=temporal_to_range(temporal),
+            sensor=self.resolve_input_sensor(sensor),
+            model_config=model_config,
+            output=output,
+            backend=backend,
+            device=device,
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )
-        return [
-            self.get_embedding(
-                spatial=sp,
-                temporal=t,
-                sensor=ss,
-                output=output,
-                backend=backend,
-                device=device,
-                input_chw=fr.data,
-                model_config=model_config,
-                fetch_meta=fr.meta,
-            )
-            for sp, fr in zip(spatials, fetched, strict=True)
-        ]

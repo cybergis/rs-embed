@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import os
 import warnings
+from dataclasses import dataclass
 from numbers import Integral, Real
 from typing import Any
 
 from ..core.errors import ModelError
+from ..core.specs import TemporalSpec
+from ..tools.temporal import FramePlan, scene_frame_plan
 
 
 def model_config_value(
@@ -88,3 +91,56 @@ def resolve_config_positive_int(
         bound = "positive" if max_value is None else f"1–{max_value}"
         raise ModelError(f"{model_name} {key} must be {bound}, got {n}.")
     return n
+
+
+@dataclass(frozen=True)
+class SceneFramePolicy:
+    """Frames that are real scenes: one picked per ``cadence_days`` of a window.
+
+    For models pretrained on series of single scenes, cloudy ones included.
+    The window is split into ``days // cadence_days`` bins, at most
+    ``max_frames``: ``model_config["max_frames"]``, else ``$env_var`` (else
+    its old name ``renamed_from``, with a ``FutureWarning``), else
+    ``default_max_frames``. Each bin gives its least cloudy scene.
+    """
+
+    model_label: str
+    env_var: str
+    renamed_from: str | None = None
+    default_max_frames: int = 16
+    cadence_days: int = 5
+
+    def plan(self, temporal: TemporalSpec, model_config: dict[str, Any] | None) -> FramePlan:
+        max_frames = resolve_config_positive_int(
+            model_config,
+            "max_frames",
+            env_var=self.env_var,
+            renamed_from=self.renamed_from,
+            default=self.default_max_frames,
+            model_name=self.model_label,
+        )
+        return scene_frame_plan(temporal, max_frames=max_frames, cadence_days=self.cadence_days)
+
+    def describe(self) -> dict[str, Any]:
+        """``describe()`` parts: ``defaults``, the ``model_config`` key and a ``note``."""
+        return {
+            "defaults": {
+                "max_frames": self.default_max_frames,
+                "frame_cadence_days": self.cadence_days,
+            },
+            "model_config": {
+                "max_frames": {
+                    "type": "int",
+                    "default": self.default_max_frames,
+                    "description": (
+                        f"Most frames taken from a window: one scene per {self.cadence_days} "
+                        "days of the window, up to this many."
+                    ),
+                },
+            },
+            "note": (
+                f"Each frame is one scene: the window is split into one bin per "
+                f"{self.cadence_days} days (at most max_frames) and each bin's least cloudy "
+                "scene is taken, cloudy or not; a bin without a scene gives no frame."
+            ),
+        }

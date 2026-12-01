@@ -303,6 +303,31 @@ def test_request_fingerprint_tracks_input_prep_version_only_when_it_matters(
     assert (_fp() != before) is expect_change
 
 
+def test_request_fingerprint_tracks_a_models_output_revision():
+    """A model whose embeddings changed bumps ``_output_revision``: resume must
+    re-run its earlier outputs. Revision 0 leaves fingerprints as they were."""
+    from types import SimpleNamespace
+
+    from rs_embed.core.types import ModelConfig
+    from rs_embed.tools import manifest
+
+    config = SimpleNamespace(format="npz", save_inputs=False, save_embeddings=True, input_prep=None)
+
+    def _fp(**kw):
+        return manifest.export_request_fingerprint(
+            models=[ModelConfig(name="m", backend="gee", model_type="onthefly", **kw)],
+            temporal=None,
+            output=OutputSpec.pooled(),
+            config=config,
+        )
+
+    assert _fp(output_revision=0) == _fp()
+    assert "output_revision" not in manifest._model_fingerprint_fields(
+        ModelConfig(name="m", backend="gee")
+    )
+    assert len({_fp(), _fp(output_revision=1), _fp(output_revision=2)}) == 3
+
+
 def test_request_fingerprint_is_stable_across_processes_for_range_temporal():
     """Resume compares fingerprints written by an earlier process.
 

@@ -33,7 +33,7 @@ This section only matters for adapters that construct multi-frame inputs from on
 
 Shared behavior for current multi-frame adapters (`agrifm`, `anysat`, `galileo`):
 
-`galileo` splits `TemporalSpec.range(start, end)` into `T` equal end-exclusive sub-windows and composites each sub-window into one frame (following `SensorSpec.composite`, `median` by default); a sub-window without a valid observation reuses a fallback composite so the frame count stays stable. `agrifm` and `anysat` split the window into one bin per 5 days (at most `max_frames`, default 16) and take each bin's least cloudy scene by scene-wide cloud cover, cloudy or not; a bin without a scene gives no frame. Declared acquisition dates (`TemporalSpec.at`) are never back-filled. User-provided inputs keep their own frame count: a `TCHW` series is used as given and a `CHW` image is one frame (`T=1`), as the upstream models take single images.
+`galileo` splits `TemporalSpec.range(start, end)` into `T` equal end-exclusive sub-windows and composites each sub-window into one frame (following `SensorSpec.composite`, `median` by default); a sub-window without a valid observation reuses a fallback composite so the frame count stays stable. `agrifm` and `anysat` split the window into one bin per 5 days (at most `max_frames`, default 16) and take each bin's least cloudy scene (by scene-wide cloud cover, cloudy or not) among its days that cover the whole ROI; a bin without a scene gives no frame. Declared acquisition dates (`TemporalSpec.at`) are never back-filled. User-provided inputs keep their own frame count: a `TCHW` series is used as given and a `CHW` image is one frame (`T=1`), as the upstream models take single images.
 
 Per-model temporal packaging:
 

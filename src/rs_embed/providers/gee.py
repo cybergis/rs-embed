@@ -12,7 +12,7 @@ import numpy as np
 from ..core.errors import ModelError, ProviderError, SpecError
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
 from ..tools.projection import COMMON_CRS, common_grid, web_mercator_bounds
-from .base import ProviderBase
+from .base import Acquisition, ProviderBase
 from .fetch import fetch_bins_concurrently, s1_collection_id
 from .gee_utils import (
     _bbox_recursive_fallback,
@@ -62,23 +62,58 @@ def _describe_bin(start: str, end: str) -> str:
 
 
 def _acquisitions_by_day(
-    times_ms: Sequence[Any], clouds: Sequence[Any] | None
-) -> list[tuple[str, float | None]]:
-    """``(UTC date, mean cloud %)`` per acquisition day, in date order.
+    times_ms: Sequence[Any],
+    clouds: Sequence[Any] | None,
+    coverage_by_day: dict[str, Any] | None = None,
+) -> list[Acquisition]:
+    """One :class:`Acquisition` per UTC day, in date order.
 
     Granules of one day (an ROI on tile edges, overlapping orbits) are one
     acquisition; their cloud covers are averaged. Clouds are unknown (``None``)
-    when they are missing or do not line up with the times.
+    when they are missing or do not line up with the times. *coverage_by_day*
+    maps a day to the fraction of the ROI its footprints cover.
     """
     if clouds is None or len(clouds) != len(times_ms):
         clouds = [None] * len(times_ms)
+    coverage_by_day = coverage_by_day or {}
     by_day: dict[str, list[float]] = {}
     for t, c in zip(times_ms, clouds, strict=True):
         day = datetime.fromtimestamp(float(t) / 1000.0, tz=UTC).date().isoformat()
         by_day.setdefault(day, [])
         if c is not None:
             by_day[day].append(float(c))
-    return [(day, sum(cs) / len(cs) if cs else None) for day, cs in sorted(by_day.items())]
+    out = []
+    for day, cs in sorted(by_day.items()):
+        cov = coverage_by_day.get(day)
+        out.append(
+            Acquisition(
+                day,
+                sum(cs) / len(cs) if cs else None,
+                None if cov is None else min(1.0, max(0.0, float(cov))),
+            )
+        )
+    return out
+
+
+def _coverage_by_day(ee: Any, col: Any, region: Any) -> Any:
+    """Server-side ``{UTC day: fraction of region}`` covered by each day's footprints.
+
+    A day's granules are unioned first, so an ROI across two granules of one
+    pass counts as covered.
+    """
+    area = region.area(1)
+    days = (
+        col.aggregate_array("system:time_start")
+        .map(lambda t: ee.Date(t).format("YYYY-MM-dd", "UTC"))
+        .distinct()
+    )
+
+    def _covered(day: Any) -> Any:
+        start = ee.Date.parse("YYYY-MM-dd", day, "UTC")
+        footprint = col.filterDate(start, start.advance(1, "day")).geometry(1)
+        return footprint.intersection(region, 1).area(1).divide(area)
+
+    return ee.Dictionary.fromLists(days, days.map(_covered))
 
 
 class GEEProvider(ProviderBase):
@@ -461,7 +496,7 @@ class GEEProvider(ProviderBase):
         spatial: SpatialSpec,
         temporal: TemporalSpec,
         collection: str,
-    ) -> list[tuple[str, float | None]]:
+    ) -> list[Acquisition]:
         import ee
 
         temporal.validate()
@@ -472,7 +507,7 @@ class GEEProvider(ProviderBase):
             .filterBounds(region)
         )
         cloud_prop = _cloud_property_for_collection(str(collection))
-        arrays = [col.aggregate_array("system:time_start")]
+        arrays = [col.aggregate_array("system:time_start"), _coverage_by_day(ee, col, region)]
         if cloud_prop is not None:
             arrays.append(col.aggregate_array(cloud_prop))
         try:
@@ -481,7 +516,8 @@ class GEEProvider(ProviderBase):
             raise ProviderError(
                 f"Failed to list {str(collection)!r} acquisitions over the ROI: {e}"
             ) from e
-        return _acquisitions_by_day(values[0], values[1] if cloud_prop is not None else None)
+        clouds = values[2] if cloud_prop is not None else None
+        return _acquisitions_by_day(values[0], clouds, values[1])
 
     def _require_images_in_bins(
         self,

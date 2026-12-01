@@ -34,7 +34,7 @@
 | `input_chw`           | `CHW` (`C=10`, one frame with one date, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw SR `0..10000` |
 | Side inputs           | **required** `s2_dates` `[1,T]` — the DOY of each frame's scene                     |
 
-The window is split into `clamp(window_days // 5, 1, max_frames)` equal bins (`max_frames` default `16`, set with `max_frames=` or `RS_EMBED_ANYSAT_MAX_FRAMES`), and each bin takes its least cloudy scene by scene-wide cloud cover, cloudy or not, as AnySat's pretraining series include cloudy scenes. A bin without a scene gives no frame, so `T` can be smaller; `meta["frame_dates"]` lists the scenes taken (see [Temporal Sampling](../temporal_sampling.md)). AnySat's S2 branch assumes 10 m pixels: at another `scale_m` it reads the input at the wrong pixel spacing, and nothing warns about it.
+The window is split into `clamp(window_days // 5, 1, max_frames)` equal bins (`max_frames` default `16`, set with `max_frames=` or `RS_EMBED_ANYSAT_MAX_FRAMES`), and each bin takes, among its days that cover the whole ROI, the least cloudy scene by scene-wide cloud cover, cloudy or not, as AnySat's pretraining series include cloudy scenes. A bin without a scene gives no frame, so `T` can be smaller; `meta["frame_dates"]` lists the scenes taken (see [Temporal Sampling](../temporal_sampling.md)). AnySat's S2 branch assumes 10 m pixels: at another `scale_m` it reads the input at the wrong pixel spacing, and nothing warns about it.
 
 ---
 
@@ -111,7 +111,7 @@ flowchart LR
 | `RS_EMBED_ANYSAT_FETCH_WORKERS`  | `8`                        | Provider prefetch workers for batch APIs                            |
 
 !!! note "A sub-window without a scene gives no frame"
-    Nothing is back-filled: `T` is the number of bins with a scene over the ROI, `meta["n_bins"]` the number of bins, and `meta["frame_dates"]` the scenes taken. A window without any scene raises an error. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent).
+    Nothing is back-filled: `T` is the number of bins with a scene over the ROI, `meta["n_bins"]` the number of bins, and `meta["frame_dates"]` the scenes taken. Empty bins, and bins whose best scene covers only part of the ROI (the rest is `fill_value`), emit a `UserWarning`. A window without any scene raises an error. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent).
 
 ## Output Semantics
 

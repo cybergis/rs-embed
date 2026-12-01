@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import warnings
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,7 @@ from ..core.errors import ModelError
 from ..core.specs import ModelInputSpec, OutputSpec, SensorSpec, SpatialSpec, TemporalSpec
 from ..core.types import EmbedderCapabilities, FetchResult, declared_capability
 from ..providers.base import ProviderBase
+from ..tools.shape import parallel_indexed_fetch
 from ..tools.spatial import FULL_WINDOW, square_spatial
 from ..tools.temporal import FramePlan, TemporalRegime, declared_frame_plan, equal_frame_plan
 from .meta import temporal_to_range
@@ -72,6 +74,10 @@ class EmbedderBase:
     # ``resolve_input_sensor`` refuses a sensor with other bands instead of
     # letting them reach the encoder.
     _fixed_input_bands: bool = False
+    # Bumped whenever this model's embeddings of an unchanged request change
+    # (its inputs, preprocessing or frame sampling). A non-zero revision enters
+    # the export fingerprint, so ``resume=True`` re-runs outputs made before.
+    _output_revision: int = 0
 
     def __init__(self) -> None:
         self._providers: dict[str, ProviderBase] = {}
@@ -277,11 +283,20 @@ class EmbedderBase:
         frame_dates: tuple[str, ...] | None = None
         if spec.temporal_mode == "multi":
             # The model's own frame plan (sample_frames), as on its direct path.
+            plan = self.plan_frames(temporal, model_config)
+            if plan.frames == "scene" and fetch_sensor.cloudy_pct != spec.cloudy_pct:
+                warnings.warn(
+                    f"{self.model_name} takes the least cloudy scene of each frame bin "
+                    f"with no cloud threshold: cloudy_pct={fetch_sensor.cloudy_pct} is not "
+                    "applied.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             raw, frame_dates = fetch_planned_frames(
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                plan=self.plan_frames(temporal, model_config),
+                plan=plan,
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:
@@ -298,6 +313,72 @@ class EmbedderBase:
             # self: one embedder instance serves concurrent export fetches.
             meta["frame_dates"] = list(frame_dates)
         return FetchResult(data=raw, meta=meta)
+
+    def _fetch_own_input(
+        self,
+        backend: str,
+        *,
+        spatial: SpatialSpec,
+        temporal: TemporalSpec | None,
+        sensor: SensorSpec,
+        model_config: dict[str, Any] | None = None,
+        provider: ProviderBase | None = None,
+    ) -> FetchResult:
+        """This model's input for one ROI through :meth:`fetch_input`.
+
+        For an embedder's own fetch (``get_embedding`` without ``input_chw``,
+        batch paths), so it fetches what the API and export prefetch fetch and
+        gets the same fetch meta (ROI window, picked scene dates).
+        """
+        fr = self.fetch_input(
+            provider if provider is not None else self._get_provider(backend),
+            spatial=spatial,
+            temporal=temporal,
+            sensor=sensor,
+            model_config=model_config,
+        )
+        if fr is None:
+            raise ModelError(f"{self.model_name} has no input_spec to fetch with.")
+        return fr
+
+    def _get_embeddings_batch_via_fetch_input(
+        self,
+        *,
+        spatials: list[SpatialSpec],
+        temporal: TemporalSpec | None,
+        sensor: SensorSpec,
+        model_config: dict[str, Any] | None,
+        output: OutputSpec,
+        backend: str,
+        device: str,
+        max_workers: int,
+    ) -> list[Embedding]:
+        """Fetch each ROI with :meth:`_fetch_own_input` (in parallel), then embed
+        the inputs with their fetch meta via :meth:`get_embeddings_batch_from_inputs`."""
+        provider = self._get_provider(backend)
+        fetched = parallel_indexed_fetch(
+            len(spatials),
+            lambda i: self._fetch_own_input(
+                backend,
+                spatial=spatials[i],
+                temporal=temporal,
+                sensor=sensor,
+                model_config=model_config,
+                provider=provider,
+            ),
+            max_workers=max_workers,
+        )
+        return self.get_embeddings_batch_from_inputs(
+            spatials=spatials,
+            input_chws=[fr.data for fr in fetched],
+            temporal=temporal,
+            sensor=sensor,
+            model_config=model_config,
+            output=output,
+            backend=backend,
+            device=device,
+            fetch_metas=[fr.meta for fr in fetched],
+        )
 
     def resolve_input_image_size(
         self,
