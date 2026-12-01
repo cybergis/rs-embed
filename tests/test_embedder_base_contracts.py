@@ -271,6 +271,42 @@ def test_onthefly_embedders_that_accept_input_chw_implement_batch_from_inputs():
     )
 
 
+def test_base_fetch_input_fetches_the_frames_the_request_config_plans(monkeypatch):
+    """The API/export prefetch passes the request's model_config to the base
+    fetch_input, so a model's own sampling (e.g. a frame cap) holds there too."""
+    import numpy as np
+
+    from rs_embed.core.specs import ModelInputSpec, PointBuffer, SensorSpec, TemporalSpec
+    from rs_embed.embedders.base import EmbedderBase
+    from rs_embed.tools.runtime import fetch_embedder_input
+    from rs_embed.tools.temporal import equal_frame_plan
+
+    fetched: list[int] = []
+
+    def fake_multi(provider, *, bins, **kwargs):
+        fetched.append(len(bins))
+        return np.zeros((len(bins), 1, 4, 4), dtype=np.float32)
+
+    monkeypatch.setattr("rs_embed.providers.fetch.fetch_multiframe_patch_raw_tchw", fake_multi)
+
+    class _CappedModel(EmbedderBase):
+        model_name = "capped_dummy"
+        input_spec = ModelInputSpec(collection="C", bands=("B1",), temporal_mode="multi")
+
+        def sample_frames(self, temporal, model_config=None):
+            return equal_frame_plan(temporal, int((model_config or {}).get("max_frames", 2)))
+
+    fetch_embedder_input(
+        embedder=_CappedModel(),
+        provider=object(),
+        spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=10),
+        temporal=TemporalSpec.range("2022-01-01", "2023-01-01"),
+        sensor=SensorSpec(collection="C", bands=("B1",)),
+        model_config={"max_frames": 5},
+    )
+    assert fetched == [5]
+
+
 def test_base_fetch_input_multi_defaults_temporal_like_get_embedding(monkeypatch):
     """fetch_input(temporal=None) must use the temporal_to_range default window.
 

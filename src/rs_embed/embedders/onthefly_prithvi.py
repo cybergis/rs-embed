@@ -1064,7 +1064,6 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
     capabilities = EmbedderCapabilities(
         input_chw=True,
         fetch_meta=True,
-        fetch_model_config=True,
         batch_fetch_metas=True,
         model_config_single=True,
         model_config_batch=True,

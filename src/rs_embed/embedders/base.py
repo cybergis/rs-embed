@@ -195,6 +195,7 @@ class EmbedderBase:
         spatial: SpatialSpec,
         temporal: TemporalSpec | None,
         sensor: SensorSpec,
+        model_config: dict[str, Any] | None = None,
         square_input: bool = True,
     ) -> FetchResult | None:
         """Fetch model input with model-specific or spec-driven logic.
@@ -221,6 +222,9 @@ class EmbedderBase:
             Optional temporal filter.
         sensor : SensorSpec
             Sensor/source definition.
+        model_config : dict or None
+            The request's model config, so the frames fetched are the ones
+            :meth:`plan_frames` gives the direct path.
         square_input : bool
             Whether a ``_requires_square_input`` model should enlarge a
             rectangular ROI to a square fetch. Every pipeline path keeps the
@@ -276,7 +280,7 @@ class EmbedderBase:
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                bins=self.plan_frames(temporal).bins,
+                bins=self.plan_frames(temporal, model_config).bins,
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:

@@ -631,10 +631,11 @@ def fetch_input_extras_from_model_config(
 ) -> dict[str, Any]:
     """``fetch_input`` kwargs that carry the request's *model_config*.
 
-    An embedder whose fetch depends on its config (frame count, temporal
-    mode, ...) receives the whole ``model_config``, so every prefetch path
-    fetches the same frames as the direct ``get_embedding`` path
-    (``EmbedderBase.plan_frames``).
+    ``fetch_input`` receives the whole ``model_config`` (frame count, temporal
+    mode, ...) when its signature takes one, as ``EmbedderBase.fetch_input``
+    does, so every prefetch path fetches the same frames as the direct
+    ``get_embedding`` path (``EmbedderBase.plan_frames``). An override without
+    the parameter gets nothing.
     """
     if model_config and _embedder_method_accepts_parameter(
         embedder_cls, "fetch_input", "model_config"
