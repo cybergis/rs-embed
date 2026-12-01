@@ -2618,7 +2618,7 @@
 </tr>
 </tbody>
 </table>
-<p>The window is split into <code>clamp(window_days // 5, 1, max_frames)</code> equal bins (<code>max_frames</code> default <code>16</code>, set with <code>max_frames=</code> or <code>RS_EMBED_ANYSAT_MAX_FRAMES</code>), and each bin takes its least cloudy scene by scene-wide cloud cover, cloudy or not, as AnySat's pretraining series include cloudy scenes. A bin without a scene gives no frame, so <code>T</code> can be smaller; <code>meta["frame_dates"]</code> lists the scenes taken (see <a href="../../temporal_sampling/">Temporal Sampling</a>). AnySat's S2 branch assumes 10 m pixels: at another <code>scale_m</code> it reads the input at the wrong pixel spacing, and nothing warns about it.</p>
+<p>The window is split into <code>clamp(window_days // 5, 1, max_frames)</code> equal bins (<code>max_frames</code> default <code>16</code>, set with <code>max_frames=</code> or <code>RS_EMBED_ANYSAT_MAX_FRAMES</code>), and each bin takes, among its days that cover the whole ROI, the least cloudy scene by scene-wide cloud cover, cloudy or not, as AnySat's pretraining series include cloudy scenes. A bin without a scene gives no frame, so <code>T</code> can be smaller; <code>meta["frame_dates"]</code> lists the scenes taken (see <a href="../../temporal_sampling/">Temporal Sampling</a>). AnySat's S2 branch assumes 10 m pixels: at another <code>scale_m</code> it reads the input at the wrong pixel spacing, and nothing warns about it.</p>
 <hr />
 <h2 id="preprocessing-pipeline">Preprocessing Pipeline<a class="headerlink" href="#preprocessing-pipeline" title="Permanent link">&para;</a></h2>
 <div class="admonition tip">
@@ -2772,7 +2772,7 @@
 </table>
 <div class="admonition note">
 <p class="admonition-title">A sub-window without a scene gives no frame</p>
-<p>Nothing is back-filled: <code>T</code> is the number of bins with a scene over the ROI, <code>meta["n_bins"]</code> the number of bins, and <code>meta["frame_dates"]</code> the scenes taken. A window without any scene raises an error. See <a href="../../temporal_sampling/#data-availability-empty-sub-windows-are-never-silent">Temporal Sampling → Data availability</a>.</p>
+<p>Nothing is back-filled: <code>T</code> is the number of bins with a scene over the ROI, <code>meta["n_bins"]</code> the number of bins, and <code>meta["frame_dates"]</code> the scenes taken. Empty bins, and bins whose best scene covers only part of the ROI (the rest is <code>fill_value</code>), emit a <code>UserWarning</code>. A window without any scene raises an error. See <a href="../../temporal_sampling/#data-availability-empty-sub-windows-are-never-silent">Temporal Sampling → Data availability</a>.</p>
 </div>
 <h2 id="output-semantics">Output Semantics<a class="headerlink" href="#output-semantics" title="Permanent link">&para;</a></h2>
 <p><strong><code>pooled</code></strong>: defaults to spatial pooling over AnySat's <code>patch</code> grid; pass <code>pooled_source="tile"</code> (or <code>RS_EMBED_ANYSAT_POOLED_SOURCE=tile</code>) to use the native AnySat tile embedding instead. For a rectangular ROI the tile mode mean-pools the ROI's patch tokens from the same forward (see <a href="../../spatial_roi/#pooled-output-for-an-roi-sub-window">Pooled output for an ROI sub-window</a>).</p>
