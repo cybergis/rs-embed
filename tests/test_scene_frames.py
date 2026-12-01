@@ -211,3 +211,54 @@ def test_agrifm_records_the_picked_scene_dates(monkeypatch):
     assert out.meta["frame_dates"] == picked
     assert out.meta["frame_dates_source"] == "selected"
     assert out.meta["sensor"]["cloudy_pct"] is None
+
+
+def test_an_explicit_cloudy_pct_is_reported_as_not_applied(anysat_run):
+    import dataclasses
+
+    provider, _ = anysat_run
+    emb = get_embedder_cls("anysat")()
+    emb._get_provider = lambda backend: provider
+    common = dict(
+        spatial=PointBuffer(lon=-88.2, lat=40.1, buffer_m=100),
+        temporal=_SUMMER,
+        output=OutputSpec.pooled(),
+        backend="gee",
+    )
+    strict = dataclasses.replace(emb.resolve_input_sensor(None), cloudy_pct=5)
+    with pytest.warns(UserWarning, match="cloudy_pct=5 is not applied"):
+        emb.get_embedding(sensor=strict, **common)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the default sensor is not a request to filter
+        emb.get_embedding(sensor=None, **common)
+
+
+def test_a_provided_series_is_not_described_as_picked_scenes(anysat_run):
+    emb = get_embedder_cls("anysat")()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = emb.get_embedding(
+            spatial=PointBuffer(lon=-88.2, lat=40.1, buffer_m=100),
+            temporal=_SUMMER,
+            sensor=None,
+            output=OutputSpec.pooled(),
+            backend="gee",
+            input_chw=np.ones((4, 10, 24, 24), np.float32) * 1000.0,
+        )
+    assert out.meta["frame_dates_source"] == "window"
+    assert "temporal_sampling" not in out.meta and "n_bins" not in out.meta
+
+
+def test_export_configs_carry_the_output_revision():
+    from rs_embed.tools.export_requests import resolve_export_model_configs
+
+    configs, _ = resolve_export_model_configs(
+        models=["anysat", "agrifm", "clay"],
+        backend_n="gee",
+        temporal=_SUMMER,
+        output=OutputSpec.pooled(),
+        sensor=None,
+        fetch=None,
+        modality=None,
+    )
+    assert {c.name: c.output_revision for c in configs} == {"anysat": 1, "agrifm": 1, "clay": 0}

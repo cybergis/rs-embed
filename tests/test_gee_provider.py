@@ -1436,7 +1436,8 @@ def test_a_split_piece_without_a_declared_days_scene_keeps_no_data(monkeypatch):
 
 
 def test_list_acquisitions_merges_granules_of_a_day(monkeypatch):
-    """One acquisition per UTC day; granules of a day average their cloud cover."""
+    """One acquisition per UTC day; granules of a day average their cloud cover,
+    and each day carries the ROI coverage of its footprints."""
     from datetime import UTC, datetime
 
     def ms(day, hour):
@@ -1469,10 +1470,16 @@ def test_list_acquisitions_merges_granules_of_a_day(monkeypatch):
         List=lambda items: _Arr([i.getInfo() for i in items]),
         data=_FAKE_EE_DATA,
     )
+    import rs_embed.providers.gee as gee_mod
+
+    # Server-side per-day footprint union (checked live); 1.0000001 is clamped.
+    coverage = {"2022-06-04": 0.62, "2022-06-09": 1.0000001}
+    monkeypatch.setattr(gee_mod, "_coverage_by_day", lambda ee, col, region: _Arr(coverage))
     provider = _multiframe_provider(monkeypatch, fake)
     out = provider.list_acquisitions(
         spatial=_SPATIAL,
         temporal=TemporalSpec.range("2022-06-01", "2022-07-01"),
         collection="COPERNICUS/S2_HARMONIZED",
     )
-    assert out == [("2022-06-04", 80.0), ("2022-06-09", 20.0)]
+    assert out == [("2022-06-04", 80.0, 0.62), ("2022-06-09", 20.0, 1.0)]
+    assert out[1].coverage == 1.0 and out[0].cloud_pct == 80.0

@@ -15,7 +15,7 @@ from ..core.errors import ModelError, ProviderError
 from ..core.products import collection_for_product, product_for_collection
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
 from ..tools.temporal import FramePlan, declared_frame_plan, split_temporal_range
-from .base import ProviderBase
+from .base import Acquisition, ProviderBase
 
 # Per-time-bin fetches can run inside callers that are already concurrent (export
 # prefetch workers). Each call always has its own thread, as a sequential loop did,
@@ -444,6 +444,24 @@ def fetch_multiframe_patch_raw_tchw(
     return arr
 
 
+# A day whose footprints cover at least this fraction of the ROI covers it whole
+# (footprint polygons are not pixel-exact).
+_WHOLE_ROI = 0.99
+
+
+def _scene_rank(a: Acquisition) -> tuple:
+    """Days covering the whole ROI first (else the most covered), then the least
+    scene cloud (unknown last), then the earliest."""
+    whole = a.coverage is None or a.coverage >= _WHOLE_ROI
+    return (
+        not whole,
+        0.0 if whole else -float(a.coverage),
+        a.cloud_pct is None,
+        a.cloud_pct or 0.0,
+        a.date,
+    )
+
+
 def select_scene_dates(
     provider: ProviderBase,
     *,
@@ -452,12 +470,15 @@ def select_scene_dates(
     bins: Sequence[tuple[str, str]],
     collection: str,
 ) -> tuple[str, ...]:
-    """One acquisition date per bin: the bin's day with the least scene cloud.
+    """One acquisition date per bin: the bin's best day for a frame.
 
-    Cloud cover only ranks the days of a bin, it never rules one out (models
-    that take scenes were trained on cloudy ones too). Ties go to the earliest
-    day; days without a cloud value come last. A bin without any acquisition
-    yields no date; a window without any raises.
+    A day whose footprints cover the whole ROI beats one covering part of it
+    (the rest of its frame would be ``fill_value``); among those, the least
+    scene cloud wins. Cloud cover only ranks the days of a bin, it never rules
+    one out (models that take scenes were trained on cloudy ones too). Ties go
+    to the earliest day. A bin without any acquisition yields no date, with a
+    warning; so does a bin whose best day covers only part of the ROI. A
+    window without any acquisition raises.
     """
     list_acquisitions = getattr(provider, "list_acquisitions", None)
     if list_acquisitions is None:  # a provider not built on ProviderBase
@@ -466,17 +487,39 @@ def select_scene_dates(
         listed = list_acquisitions(spatial=spatial, temporal=temporal, collection=str(collection))
     except ProviderError as exc:
         raise ModelError(str(exc)) from exc
-    picked: list[str] = []
+    days = [Acquisition(*row) for row in listed]
+    days = [a for a in days if a.coverage is None or a.coverage > 0.0]
+    picked: list[Acquisition] = []
+    empty: list[tuple[str, str]] = []
     for start, end in bins:
-        days = [(d, c) for d, c in listed if str(start) <= d < str(end) and d not in picked]
-        if days:
-            picked.append(min(days, key=lambda dc: (dc[1] is None, dc[1] or 0.0, dc[0]))[0])
+        taken = {a.date for a in picked}
+        in_bin = [a for a in days if str(start) <= a.date < str(end) and a.date not in taken]
+        if in_bin:
+            picked.append(min(in_bin, key=_scene_rank))
+        else:
+            empty.append((str(start), str(end)))
     if not picked:
         raise ModelError(
             f"No {str(collection)!r} acquisition over the ROI between "
             f"{temporal.start} and {temporal.end}."
         )
-    return tuple(sorted(picked))
+    if empty:
+        warnings.warn(
+            f"{len(empty)} of {len(bins)} frame bin(s) have no {str(collection)!r} scene "
+            f"over the ROI and give no frame: {', '.join(f'{a}→{b}' for a, b in empty)}.",
+            UserWarning,
+            stacklevel=2,
+        )
+    partial = [a for a in picked if a.coverage is not None and a.coverage < _WHOLE_ROI]
+    if partial:
+        warnings.warn(
+            f"No {str(collection)!r} scene covers the whole ROI in {len(partial)} frame "
+            "bin(s); their frames are partly fill_value: "
+            f"{', '.join(f'{a.date} ({a.coverage:.0%} covered)' for a in partial)}.",
+            UserWarning,
+            stacklevel=2,
+        )
+    return tuple(sorted(a.date for a in picked))
 
 
 def fetch_planned_frames(

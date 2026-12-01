@@ -562,6 +562,8 @@ class AgriFMEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
+    # 1: one picked scene per frame instead of 8 equal-bin median composites.
+    _output_revision = 1
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_IMAGE_SIZE = 224
     DEFAULT_NORM = "agrifm_stats"

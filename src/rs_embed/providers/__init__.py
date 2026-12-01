@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import importlib
 
-from .base import ProviderBase
+from .base import Acquisition, ProviderBase
 
 _PROVIDER_REGISTRY: dict[str, type[ProviderBase]] = {}
 # Import failures of optional built-in providers, keyed by provider name, so
@@ -100,6 +100,7 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "Acquisition",
     "ProviderBase",
     "GEEProvider",
     "get_provider",

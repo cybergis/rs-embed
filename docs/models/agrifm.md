@@ -33,7 +33,7 @@
 | `input_chw`           | `CHW` (`C=10`, one frame, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw SR `0..10000`, channels in the band order above |
 | Side inputs           | none (adapter builds the `T`-frame stack from provider fetch)                      |
 
-The window is split into `clamp(window_days // 5, 1, max_frames)` equal bins (`max_frames` default `16`, set with `max_frames=` or `RS_EMBED_AGRIFM_MAX_FRAMES`), and each bin takes its least cloudy scene by scene-wide cloud cover, cloudy or not. A bin without a scene gives no frame, so `T` can be smaller. AgriFM takes no dates; `meta["frame_dates"]` records the scenes taken (see [Temporal Sampling](../temporal_sampling.md)). Values are clipped to raw S2 SR range `0..10000` before normalization.
+The window is split into `clamp(window_days // 5, 1, max_frames)` equal bins (`max_frames` default `16`, set with `max_frames=` or `RS_EMBED_AGRIFM_MAX_FRAMES`), and each bin takes, among its days that cover the whole ROI, the least cloudy scene by scene-wide cloud cover, cloudy or not. A bin without a scene gives no frame, so `T` can be smaller. AgriFM takes no dates; `meta["frame_dates"]` records the scenes taken (see [Temporal Sampling](../temporal_sampling.md)). Values are clipped to raw S2 SR range `0..10000` before normalization.
 
 ---
 
@@ -96,7 +96,7 @@ flowchart LR
 | `RS_EMBED_AGRIFM_CKPT_MIN_BYTES` | large-size threshold       | Download validation threshold  |
 
 !!! note "A sub-window without a scene gives no frame"
-    Nothing is back-filled: `T` is the number of bins with a scene over the ROI, `meta["n_bins"]` the number of bins, and `meta["frame_dates"]` the scenes taken. A window without any scene raises an error. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent).
+    Nothing is back-filled: `T` is the number of bins with a scene over the ROI, `meta["n_bins"]` the number of bins, and `meta["frame_dates"]` the scenes taken. Empty bins, and bins whose best scene covers only part of the ROI (the rest is `fill_value`), emit a `UserWarning`. A window without any scene raises an error. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent).
 
 ## Output Semantics
 

@@ -383,6 +383,9 @@ class ModelConfig:
         ``{"variant": "large"}``.
     model_type : str
         Lower-level model family/type hint.
+    output_revision : int
+        The embedder's ``_output_revision``; a non-zero value enters the
+        export fingerprint.
     """
 
     name: str
@@ -390,6 +393,7 @@ class ModelConfig:
     sensor: SensorSpec | None = None
     model_config: dict[str, Any] | None = None
     model_type: str = ""
+    output_revision: int = 0
 
     @property
     def is_precomputed(self) -> bool:

@@ -596,6 +596,8 @@ class AnySatEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
+    # 1: one picked scene per frame instead of 8 equal-bin median composites.
+    _output_revision = 1
     # Frames are dated by day of year: a fetched scene by its acquisition, a
     # provided series without dates by bin midpoints of the window.
     _temporal_regime = TemporalRegime(anchor="mid")
@@ -834,7 +836,9 @@ class AnySatEmbedder(EmbedderBase):
                 "n_frames": int(raw_tchw.shape[0]),
                 **diversity_meta,
                 "doy0_values": tuple(int(v) for v in doy0_values.tolist()),
-                **frame_sampling_meta(timeline, plan.meta),
+                # The scene plan describes the frames only when they are its
+                # picked scenes (or declared dates), not a provided series.
+                **(frame_sampling_meta(timeline, plan.meta) if timeline.source != "window" else {}),
                 **timeline.meta(),
                 **timeline_meta,
                 "device": dev,

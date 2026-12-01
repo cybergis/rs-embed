@@ -225,6 +225,7 @@ def resolve_export_model_configs(
                 ),
                 model_config=req.model_config,
                 model_type=str(desc.get("type", "")).lower(),
+                output_revision=int(getattr(cls, "_output_revision", 0)),
             )
         )
 

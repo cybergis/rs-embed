@@ -554,10 +554,32 @@ def test_each_bin_gives_its_least_cloudy_day_and_an_empty_bin_none():
         ("2022-06-24", None),  # unknown cloud ranks last
         ("2022-06-29", 95.0),  # very cloudy is still picked: cloud only ranks days
     ]
-    dates = ru.select_scene_dates(
-        _ListingProvider(listed), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
-    )
+    with pytest.warns(
+        UserWarning, match=r"1 of 3 frame bin\(s\) have no 'C' scene.*2022-06-11→2022-06-21"
+    ):
+        dates = ru.select_scene_dates(
+            _ListingProvider(listed), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
+        )
     assert dates == ("2022-06-02", "2022-06-29")  # nothing in 06-11..06-21
+
+
+def test_a_day_covering_the_whole_roi_beats_a_less_cloudy_partial_one():
+    listed = [
+        ("2022-06-03", 1.0, 0.2),  # clear, but at the swath edge: 80% would be fill_value
+        ("2022-06-08", 40.0, 1.0),
+        ("2022-06-12", 5.0, 0.6),  # only partial days in this bin: the most covered wins
+        ("2022-06-15", 2.0, 0.3),
+        ("2022-06-19", 9.0, 0.0),  # touches the ROI's edge only: never a frame
+        ("2022-06-23", 30.0, None),  # unknown coverage counts as whole
+        ("2022-06-27", 10.0, 0.999),
+    ]
+    with pytest.warns(
+        UserWarning, match=r"covers the whole ROI in 1 frame bin.*2022-06-12 \(60% covered\)"
+    ):
+        dates = ru.select_scene_dates(
+            _ListingProvider(listed), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
+        )
+    assert dates == ("2022-06-08", "2022-06-12", "2022-06-27")
 
 
 def test_a_window_without_any_scene_or_listing_raises():

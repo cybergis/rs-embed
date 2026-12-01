@@ -11,6 +11,20 @@ from .serialization import utc_ts as _utc_ts
 from .tiling import INPUT_PREP_VERSION
 
 
+def _model_fingerprint_fields(mc: Any) -> dict[str, Any]:
+    fields = {
+        "name": mc.name,
+        "backend": mc.backend,
+        "sensor": _jsonable(mc.sensor),
+        "model_config": _jsonable(mc.model_config),
+    }
+    # Omitted at 0, so fingerprints of models that never changed stay the same.
+    revision = int(getattr(mc, "output_revision", 0) or 0)
+    if revision:
+        fields["output_revision"] = revision
+    return fields
+
+
 def export_request_fingerprint(
     *,
     models: list[Any],
@@ -25,22 +39,15 @@ def export_request_fingerprint(
     Stored in every export manifest as ``request_fingerprint`` and compared on
     resume: an existing output only counts as "already done" for the same
     request. Covers resolved per-model configuration (name, backend, sensor,
-    model_config), temporal, output, and the content-affecting config flags —
+    model_config, a non-zero output revision), temporal, output, and the
+    content-affecting config flags —
     not runtime knobs (device, workers, retries, progress) that leave the
     output unchanged. Pass ``spatials`` for a combined export or the single
     item's ``spatial`` for a per-item file, so per-item resume survives
     appending points but not reordering them.
     """
     payload: dict[str, Any] = {
-        "models": [
-            {
-                "name": mc.name,
-                "backend": mc.backend,
-                "sensor": _jsonable(mc.sensor),
-                "model_config": _jsonable(mc.model_config),
-            }
-            for mc in models
-        ],
+        "models": [_model_fingerprint_fields(mc) for mc in models],
         "temporal": _jsonable(temporal),
         "output": _jsonable(output),
         "format": str(config.format),

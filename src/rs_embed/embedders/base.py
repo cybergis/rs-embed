@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import warnings
 from typing import Any
 
 import numpy as np
@@ -73,6 +74,10 @@ class EmbedderBase:
     # ``resolve_input_sensor`` refuses a sensor with other bands instead of
     # letting them reach the encoder.
     _fixed_input_bands: bool = False
+    # Bumped whenever this model's embeddings of an unchanged request change
+    # (its inputs, preprocessing or frame sampling). A non-zero revision enters
+    # the export fingerprint, so ``resume=True`` re-runs outputs made before.
+    _output_revision: int = 0
 
     def __init__(self) -> None:
         self._providers: dict[str, ProviderBase] = {}
@@ -278,11 +283,20 @@ class EmbedderBase:
         frame_dates: tuple[str, ...] | None = None
         if spec.temporal_mode == "multi":
             # The model's own frame plan (sample_frames), as on its direct path.
+            plan = self.plan_frames(temporal, model_config)
+            if plan.frames == "scene" and fetch_sensor.cloudy_pct != spec.cloudy_pct:
+                warnings.warn(
+                    f"{self.model_name} takes the least cloudy scene of each frame bin "
+                    f"with no cloud threshold: cloudy_pct={fetch_sensor.cloudy_pct} is not "
+                    "applied.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             raw, frame_dates = fetch_planned_frames(
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                plan=self.plan_frames(temporal, model_config),
+                plan=plan,
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:
