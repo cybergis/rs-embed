@@ -35,11 +35,11 @@ How each model turns `TemporalSpec.range(start, end)` (length = `window_days`) i
 | [`olmoearth`](models/olmoearth.md) | sequence position + month (0–11) | ~monthly | `window_days` ≤ ~30 (one 30-day bin) | fixed 30-day bins anchored at `start` | **12** | `window_days` > ~390 → equal-divide into 12 frames; `temporal_spacing_stretched=True` + `UserWarning` |
 | [`galileo`](models/galileo.md) | month-of-year (0–11) | ~monthly | `window_days` ≤ ~30 (one 30-day frame) | one frame per ~30-day bin, as equal sub-windows of the range | **12** | `window_days` > ~390 → equal-divide into 12 frames; `temporal_spacing_stretched=True` + `UserWarning` |
 | [`prithvi`](models/prithvi.md) | (year, day-of-year) | 1–6 month gaps (≈28–184 days) | `window_days` < ~56 (i.e. `window_days // 28 < 2`) | `T = clamp(window_days // 28, 1, 4)`, equal bins | **4** | window beyond ~2 yr → frame gap > 184 days; `temporal_spacing_out_of_range=True` + `UserWarning` |
-| [`anysat`](models/anysat.md) | day-of-year (0–364) | dense (S2 revisit) | — (no `auto`; always multi) | fixed `N` equal frames (`RS_EMBED_ANYSAT_FRAMES`, default 8) | — | none — date-aware and cadence-agnostic by design |
-| [`agrifm`](models/agrifm.md) | none (frame order only) | dense intra-season | — (no `auto`; always multi) | fixed `N` equal frames (`RS_EMBED_AGRIFM_FRAMES`, default 8) | — | n/a — no calendar encoding, only frame order |
+| [`anysat`](models/anysat.md) | day-of-year (0–364) of the scene | single scenes at the S2 revisit | — (no `auto`; always multi) | one scene per bin, `clamp(window_days // 5, 1, max_frames)` equal bins | **16** (`max_frames`) | none — a longer window gets longer bins, not more frames |
+| [`agrifm`](models/agrifm.md) | none (frame order only) | single scenes, 5-day data | — (no `auto`; always multi) | one scene per bin, `clamp(window_days // 5, 1, max_frames)` equal bins | **16** (`max_frames`) | none — a longer window gets longer bins, not more frames |
 
-!!! note "Why `anysat` and `agrifm` keep a fixed frame count"
-    `anysat` injects each frame's real day-of-year and was trained for *any* cadence, so it doesn't need a window-derived count or an out-of-distribution warning. `agrifm` is a Video Swin model that encodes only frame **order** (no calendar date); it was pretrained on 3–32 frames per sequence. Both stay on a fixed `N` for provider fetches (tune via their `_FRAMES` env var); your own `TCHW` input keeps its `T`.
+!!! note "Why `anysat` and `agrifm` take one scene per frame"
+    Both were pretrained on series of single acquisitions, cloudy ones included, not on composites: AnySat on 8–114 scenes per series dated by day of year, AgriFM on 3–32 scenes of 5-day data. So each of their bins is filled with **one real scene**, the bin's least cloudy by scene-wide cloud cover (cloud cover only ranks the scenes, it never excludes one), and each frame is dated by that scene's acquisition day. The cap is 16 frames by default; raise it with `max_frames=` (or `RS_EMBED_ANYSAT_MAX_FRAMES` / `RS_EMBED_AGRIFM_MAX_FRAMES`). Your own `TCHW` input keeps its `T`.
 
 ---
 
@@ -74,7 +74,8 @@ To stay in-distribution, **narrow the temporal window** so the frames land near 
 Choosing `T` frames assumes each frame's sub-window actually contains a clear scene. When some don't (clouds, gaps in coverage, a tiny trailing bin), `rs-embed` makes the gap explicit instead of pretending the series is full. Two mechanisms, by model family:
 
 - **`olmoearth`** (drops empty bins): the empty bins are removed from the sequence, so `T` shrinks. Recorded as `meta["n_bins"]` (bins the window produced), `meta["n_frames"]` (frames encoded), and `meta["dropped_bins"]` (the dropped `[start, end]` ranges), with a `UserWarning`.
-- **`prithvi` / `galileo` / `anysat` / `agrifm`** (back-fill): the multi-frame provider fetch keeps `T` fixed by **back-filling empty sub-windows with the whole-window composite** (and padding short series by repeating the last frame) — i.e. duplicate frames. `rs-embed` records `meta["n_frames_requested"]`, `meta["n_distinct_frames"]`, and `meta["n_backfilled_frames"]`, and emits a `UserWarning` naming how many of the `T` sub-windows actually had distinct imagery. `prithvi` additionally **collapses** the duplicate frames (so its encoded `T` shrinks — see also `meta["requested_frames"]` vs `meta["num_frames"]`); the others feed the duplicate timesteps to the encoder.
+- **`anysat` / `agrifm`** (scenes): a sub-window without any scene over the ROI gives no frame, so `T` is the number of sub-windows that have one; `meta["n_bins"]` is how many the window produced and `meta["frame_dates"]` lists the scenes taken. Nothing is back-filled; a window without any scene raises an error.
+- **`prithvi` / `galileo`** (back-fill): the multi-frame provider fetch keeps `T` fixed by **back-filling empty sub-windows with the whole-window composite** (and padding short series by repeating the last frame) — i.e. duplicate frames. `rs-embed` records `meta["n_frames_requested"]`, `meta["n_distinct_frames"]`, and `meta["n_backfilled_frames"]`, and emits a `UserWarning` naming how many of the `T` sub-windows actually had distinct imagery. `prithvi` additionally **collapses** the duplicate frames (so its encoded `T` shrinks — see also `meta["requested_frames"]` vs `meta["num_frames"]`); the others feed the duplicate timesteps to the encoder.
 
 So `n_distinct_frames < n_frames_requested` (or `n_frames < n_bins` for `olmoearth`) means the window was sparser than the requested frame count — **narrow/shift the window, raise `cloudy_pct`, or lower the frame count** to recover genuine temporal diversity. The warning fires from the shared fetch helper, so it covers the single, tiled, batch, and export paths uniformly.
 
@@ -95,11 +96,12 @@ One case puts ordering in your hands: if you bypass fetching and pass your own a
 Each time-encoding model stamps every frame with a date (the "Per-frame time encoding" column above). They all take it from one place, `rs_embed.tools.temporal.resolve_frame_timeline`, and record it as `meta["frame_dates"]` with `meta["frame_dates_source"]`:
 
 - `"window"`: derived from the window. Each frame is dated at the midpoint of its sub-window (`olmoearth`: at its start, as in OlmoEarth pretraining); a single composite is dated at the window midpoint.
+- `"selected"`: the acquisition days of the scenes the fetch picked (`anysat`, `agrifm`). They travel with the fetched input, so tiles, batches and exports encode the same dates. `agrifm` does not encode dates and records them as provenance only.
 - `"acquisition"`: the dates declared with `TemporalSpec.at(...)`, for your own imagery (see [Bring Your Own Data](user_data.md)) or for a provider fetch.
 
 ### Fetching declared dates
 
-With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the frames, whatever the model's own sampling: window sampling options (`temporal_mode`, `n_frames`, `max_frames`, `RS_EMBED_*_FRAMES`) do not apply to them, though invalid values still raise:
+With `TemporalSpec.at(...)`, a provider fetch takes the declared dates as the frames, whatever the model's own sampling: window sampling options (`temporal_mode`, `n_frames`, `max_frames` and their environment variables) do not apply to them, though invalid values still raise:
 
 - each date is fetched as its own **UTC day** `[d, d+1)` (GEE filters on `system:time_start`, so this is the date in Sentinel-2 product names); scenes of that day are composited with `SensorSpec.composite`;
 - the scene-level `cloudy_pct` filter is **skipped**, since you chose the scene and its tile-wide cloud cover says little about your ROI. rs-embed applies **no cloud mask**, so a cloudy scene goes to the model as it is;
@@ -113,7 +115,7 @@ Declared dates are compared with the model's pretraining regime: more frames tha
 
 ## Cost
 
-`multi` fetches **one composite per frame** from the provider (e.g. GEE), so a multi-month/-year window costs up to `T`× the fetches/time of a single composite — up to **12×** for `olmoearth`/`galileo`, **4×** for `prithvi`. This matters most for large `export_batch` runs over many points. To control it:
+`multi` fetches **one composite per frame** from the provider (e.g. GEE), so a multi-month/-year window costs up to `T`× the fetches/time of a single composite — up to **12×** for `olmoearth`/`galileo`, **4×** for `prithvi`. `anysat` and `agrifm` first list the window's scenes (one metadata query), then fetch one day per frame, up to `max_frames` (16). This matters most for large `export_batch` runs over many points. To control it:
 
 - pass `temporal_mode="single"` to force one composite regardless of window length;
 - or narrow the window so `auto` resolves to fewer frames.

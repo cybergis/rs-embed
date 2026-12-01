@@ -7,14 +7,15 @@
 | Model ID             | `agrifm`                                                              |
 | Family / Backbone    | AgriFM (vendored Video Swin runtime + checkpoint loader)              |
 | Adapter type         | `on-the-fly`                                                          |
-| Training alignment   | High when `n_frames`, normalization, and checkpoint version are fixed |
+| Model config keys    | `max_frames` (default: `16`)                                          |
+| Training alignment   | High when `max_frames`, normalization, and checkpoint version are fixed |
 
 !!! success "AgriFM In 30 Seconds"
     AgriFM is a Video-Swin-style temporal backbone trained on Sentinel-2 time series for agricultural/crop targets, and in `rs-embed` it fits best when you want a multi-frame S2 stack turned into a pooled vector or a model feature-map grid.
 
     In `rs-embed`, its most important characteristics are:
 
-    - provider fetches use `RS_EMBED_AGRIFM_FRAMES` (default 8) frames; your own `TCHW` keeps its `T` and a `CHW` image is one frame: see [Input Contract](#input-contract)
+    - provider fetches take one real scene per 5 days of the window, at most `max_frames` (default 16); your own `TCHW` keeps its `T` and a `CHW` image is one frame: see [Input Contract](#input-contract)
     - crop-oriented AgriFM S2 normalization statistics (`agrifm_stats`) as the default path: see [Environment Variables / Tuning Knobs](#environment-variables-tuning-knobs)
     - model feature-grid output `(D,H,W)` rather than a ViT patch-token reshape: see [Output Semantics](#output-semantics)
 
@@ -25,14 +26,14 @@
 | Field                 | Value                                                                              |
 | --------------------- | ---------------------------------------------------------------------------------- |
 | Backend               | provider only (`gee` / `auto`)                                                     |
-| `TemporalSpec`        | `range` recommended — window split into `T` frames by the shared helper            |
+| `TemporalSpec`        | `range` recommended — one scene per 5-day bin of the window, at most `max_frames`  |
 | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                      |
 | Default bands (order) | `B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12` (10-band; 10 m bands first, AgriFM's own order) |
-| Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0`              |
+| Default fetch         | `scale_m=10`, one UTC day per frame (no scene cloud filter), `fill_value=0.0`      |
 | `input_chw`           | `CHW` (`C=10`, one frame, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw SR `0..10000`, channels in the band order above |
 | Side inputs           | none (adapter builds the `T`-frame stack from provider fetch)                      |
 
-`T` is controlled by `RS_EMBED_AGRIFM_FRAMES` (default `8`). Values are clipped to raw S2 SR range `0..10000` before normalization.
+The window is split into `clamp(window_days // 5, 1, max_frames)` equal bins (`max_frames` default `16`, set with `max_frames=` or `RS_EMBED_AGRIFM_MAX_FRAMES`), and each bin takes its least cloudy scene by scene-wide cloud cover, cloudy or not. A bin without a scene gives no frame, so `T` can be smaller. AgriFM takes no dates; `meta["frame_dates"]` records the scenes taken (see [Temporal Sampling](../temporal_sampling.md)). Values are clipped to raw S2 SR range `0..10000` before normalization.
 
 ---
 
@@ -78,7 +79,7 @@ flowchart LR
 
 | Env var                         | Default        | Effect                                   |
 | ------------------------------- | -------------- | ---------------------------------------- |
-| `RS_EMBED_AGRIFM_FRAMES`        | `8`            | Fixed frame count `T`                    |
+| `RS_EMBED_AGRIFM_MAX_FRAMES`    | `16`           | Most frames per window (`max_frames=` wins); the old `RS_EMBED_AGRIFM_FRAMES` is read with a `FutureWarning` |
 | `RS_EMBED_AGRIFM_IMG`           | `224`          | Resize target image size                 |
 | `RS_EMBED_AGRIFM_NORM`          | `agrifm_stats` | `agrifm_stats`, `unit_scale`, or `none`  |
 | `RS_EMBED_AGRIFM_FETCH_WORKERS` | `8`            | Provider prefetch workers for batch APIs |
@@ -94,8 +95,8 @@ flowchart LR
 | `RS_EMBED_AGRIFM_CKPT_URL`       | project default URL        | Checkpoint download URL        |
 | `RS_EMBED_AGRIFM_CKPT_MIN_BYTES` | large-size threshold       | Download validation threshold  |
 
-!!! note "Empty sub-windows are back-filled — and surfaced"
-    AgriFM always feeds a fixed `T` frames. When a sub-window has no clear scene, the provider back-fills it with the whole-window composite (a duplicate frame). This is no longer silent: `meta` records `n_frames_requested` / `n_distinct_frames` / `n_backfilled_frames`, and a `UserWarning` fires when `n_distinct_frames < T`. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent). Narrow/shift the window or raise `cloudy_pct` to recover genuine temporal diversity.
+!!! note "A sub-window without a scene gives no frame"
+    Nothing is back-filled: `T` is the number of bins with a scene over the ROI, `meta["n_bins"]` the number of bins, and `meta["frame_dates"]` the scenes taken. A window without any scene raises an error. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent).
 
 ## Output Semantics
 
@@ -125,7 +126,7 @@ emb = get_embedding(
 
 ```python
 # Example (shell):
-export RS_EMBED_AGRIFM_FRAMES=8
+export RS_EMBED_AGRIFM_MAX_FRAMES=16
 export RS_EMBED_AGRIFM_IMG=224
 export RS_EMBED_AGRIFM_NORM=agrifm_stats
 ```

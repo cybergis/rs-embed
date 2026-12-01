@@ -8,15 +8,15 @@
 | Model ID             | `anysat`                                                            |
 | Family / Backbone    | AnySat (vendored local runtime)                                     |
 | Adapter type         | `on-the-fly`                                                        |
-| Model config keys    | `variant` (default: `base`; choices: `base`), `patch_size` (default: `1`), `grid_feature_mode`, `pooled_source` |
+| Model config keys    | `variant` (default: `base`; choices: `base`), `max_frames` (default: `16`), `patch_size` (default: `1`), `grid_feature_mode`, `pooled_source` |
 | Training alignment   | Medium (depends on frame count, normalization mode, and image size) |
 
 !!! success "AnySat In 30 Seconds"
-    AnySat is a JEPA-style foundation model designed to absorb *any* spatial resolution and *any* sensor modality, and in `rs-embed` it runs as a Sentinel-2 multi-frame path that builds its own `s2_dates` day-of-year side input from per-frame midpoints — so you are running real temporal sequence modeling, not a single composite.
+    AnySat is a JEPA-style foundation model designed to absorb *any* spatial resolution and *any* sensor modality, and in `rs-embed` it runs as a Sentinel-2 multi-frame path: each frame is one real scene, and its `s2_dates` day-of-year side input is each scene's acquisition date — so you are running real temporal sequence modeling, not a single composite.
 
     In `rs-embed`, its most important characteristics are:
 
-    - **required** `s2_dates` (per-frame DOY) derived from frame-bin midpoints: see [Input Contract](#input-contract)
+    - one scene per 5 days of the window (at most `max_frames`, default 16), dated by its acquisition day: see [Input Contract](#input-contract)
     - dense sub-patch grid as the default `grid` path, denser than the usual ViT patch grid: see [Output Semantics](#output-semantics)
     - adjustable `patch_size` (pixels per patch side, AnySat's own `patch_size` = 10 m × it) that sets the patch-token grid: see [Patch size](#patch-size)
 
@@ -27,14 +27,14 @@
 | Field                 | Value                                                                              |
 | --------------------- | ---------------------------------------------------------------------------------- |
 | Backend               | provider (`auto` recommended in public API)                                        |
-| `TemporalSpec`        | `range` recommended — window split into `T` sub-windows for temporal modeling      |
+| `TemporalSpec`        | `range` recommended — one scene per 5-day bin of the window, at most `max_frames`  |
 | Default collection    | `COPERNICUS/S2_SR_HARMONIZED`                                                      |
 | Default bands (order) | `B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12` (10-band)                              |
-| Default fetch         | `scale_m=10`, `cloudy_pct=30`, `composite="median"`, `fill_value=0.0` |
+| Default fetch         | `scale_m=10`, one UTC day per frame (no scene cloud filter), `fill_value=0.0` |
 | `input_chw`           | `CHW` (`C=10`, one frame with one date, `T=1`) **or** `TCHW` (`C=10`, its own `T`); raw SR `0..10000` |
-| Side inputs           | **required** `s2_dates` `[1,T]` — auto-derived from per-frame midpoint DOY         |
+| Side inputs           | **required** `s2_dates` `[1,T]` — the DOY of each frame's scene                     |
 
-`T` is controlled by `RS_EMBED_ANYSAT_FRAMES` (default `8`). AnySat's S2 branch assumes 10 m pixels: at another `scale_m` it reads the input at the wrong pixel spacing, and nothing warns about it.
+The window is split into `clamp(window_days // 5, 1, max_frames)` equal bins (`max_frames` default `16`, set with `max_frames=` or `RS_EMBED_ANYSAT_MAX_FRAMES`), and each bin takes its least cloudy scene by scene-wide cloud cover, cloudy or not, as AnySat's pretraining series include cloudy scenes. A bin without a scene gives no frame, so `T` can be smaller; `meta["frame_dates"]` lists the scenes taken (see [Temporal Sampling](../temporal_sampling.md)). AnySat's S2 branch assumes 10 m pixels: at another `scale_m` it reads the input at the wrong pixel spacing, and nothing warns about it.
 
 ---
 
@@ -56,7 +56,7 @@ flowchart LR
 
 ### Normalization
 
-AnySat standardizes every dataset, in pretraining and downstream alike, with fixed per-band mean/std computed once on that dataset's raw DN (upstream `compute_norm_vals`), not per sample. `rs-embed` feeds it global GEE S2 L2A composites, so by default it uses fixed global L2A statistics. Pick another mode with `RS_EMBED_ANYSAT_NORM`:
+AnySat standardizes every dataset, in pretraining and downstream alike, with fixed per-band mean/std computed once on that dataset's raw DN (upstream `compute_norm_vals`), not per sample. `rs-embed` feeds it global GEE S2 L2A scenes, so by default it uses fixed global L2A statistics. Pick another mode with `RS_EMBED_ANYSAT_NORM`:
 
 | Mode | What it does |
 | ---- | ------------ |
@@ -66,7 +66,7 @@ AnySat standardizes every dataset, in pretraining and downstream alike, with fix
 | `unit_scale` | `clip(DN / 10000, 0, 1)` |
 | `none` | raw DN |
 
-On 997 EuroSAT locations fetched as four-frame 2019 summer L2A series through rs-embed's own GEE path, kNN / linear-probe accuracy (5-fold) was 0.809 / 0.871 for `global_l2a_stats`, 0.766 / 0.851 for `treesatai_stats`, 0.679 / 0.855 for `unit_scale`, and 0.593 / 0.780 for `per_tile_zscore`.
+On 997 EuroSAT locations fetched as four-frame 2019 summer L2A median-composite series through rs-embed's own GEE path, kNN / linear-probe accuracy (5-fold) was 0.809 / 0.871 for `global_l2a_stats`, 0.766 / 0.851 for `treesatai_stats`, 0.679 / 0.855 for `unit_scale`, and 0.593 / 0.780 for `per_tile_zscore`.
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
 
 | Env var                          | Default                    | Effect                                                              |
 | -------------------------------- | -------------------------- | ------------------------------------------------------------------- |
-| `RS_EMBED_ANYSAT_FRAMES`         | `8`                        | Number of temporal frames `T`                                       |
+| `RS_EMBED_ANYSAT_MAX_FRAMES`     | `16`                       | Most frames per window (`max_frames=` wins); the old `RS_EMBED_ANYSAT_FRAMES` is read with a `FutureWarning` |
 | `RS_EMBED_ANYSAT_IMG`            | `24`                       | Per-frame resize target (square)                                    |
 | `RS_EMBED_ANYSAT_PATCH_SIZE`     | `1`                        | Patch side in pixels (`model_config["patch_size"]` wins)            |
 | `RS_EMBED_ANYSAT_NORM`           | `global_l2a_stats`         | Series normalization mode: see [Normalization](#normalization)      |
@@ -110,8 +110,8 @@ flowchart LR
 | `RS_EMBED_ANYSAT_CKPT_MIN_BYTES` | adapter threshold          | Download size sanity check                                          |
 | `RS_EMBED_ANYSAT_FETCH_WORKERS`  | `8`                        | Provider prefetch workers for batch APIs                            |
 
-!!! note "Empty sub-windows are back-filled — and surfaced"
-    AnySat always feeds a fixed `T` frames. When a sub-window has no clear scene, the provider back-fills it with the whole-window composite (a duplicate frame). This is no longer silent: `meta` records `n_frames_requested` / `n_distinct_frames` / `n_backfilled_frames`, and a `UserWarning` fires when `n_distinct_frames < T`. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent). Narrow/shift the window or raise `cloudy_pct` to recover genuine temporal diversity.
+!!! note "A sub-window without a scene gives no frame"
+    Nothing is back-filled: `T` is the number of bins with a scene over the ROI, `meta["n_bins"]` the number of bins, and `meta["frame_dates"]` the scenes taken. A window without any scene raises an error. See [Temporal Sampling → Data availability](../temporal_sampling.md#data-availability-empty-sub-windows-are-never-silent).
 
 ## Output Semantics
 
@@ -156,7 +156,7 @@ emb = get_embedding(
 
 ```python
 # Example (shell):
-export RS_EMBED_ANYSAT_FRAMES=8
+export RS_EMBED_ANYSAT_MAX_FRAMES=16
 export RS_EMBED_ANYSAT_NORM=global_l2a_stats
 export RS_EMBED_ANYSAT_IMG=24
 ```

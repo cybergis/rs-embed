@@ -459,10 +459,11 @@ def select_scene_dates(
     day; days without a cloud value come last. A bin without any acquisition
     yields no date; a window without any raises.
     """
+    list_acquisitions = getattr(provider, "list_acquisitions", None)
+    if list_acquisitions is None:  # a provider not built on ProviderBase
+        raise ModelError(f"Provider {type(provider).__name__} does not list acquisitions.")
     try:
-        listed = provider.list_acquisitions(
-            spatial=spatial, temporal=temporal, collection=str(collection)
-        )
+        listed = list_acquisitions(spatial=spatial, temporal=temporal, collection=str(collection))
     except ProviderError as exc:
         raise ModelError(str(exc)) from exc
     picked: list[str] = []

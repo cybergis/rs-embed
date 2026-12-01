@@ -74,7 +74,7 @@ def test_resolve_agrifm_ckpt_uses_default_auto_download(monkeypatch):
 def test_agrifm_single_image_is_one_frame(monkeypatch):
     """Upstream AgriFM feeds single-date data as T=1; the image is not repeated."""
     _clear_agrifm_env(monkeypatch)
-    monkeypatch.setenv("RS_EMBED_AGRIFM_FRAMES", "4")
+    monkeypatch.setenv("RS_EMBED_AGRIFM_MAX_FRAMES", "4")
     monkeypatch.setattr(ag, "_resolve_ckpt_path", lambda: "/tmp/fake_agrifm.pth")
     monkeypatch.setattr(ag, "_load_agrifm", lambda *, ckpt_path, device: (object(), {}, "cpu"))
     monkeypatch.setattr(
@@ -109,7 +109,7 @@ def test_agrifm_single_image_is_one_frame(monkeypatch):
             input_chw=np.ones((10, 8, 8), dtype=np.float32),
         )
 
-    assert seen["T"] == 1  # RS_EMBED_AGRIFM_FRAMES=4 only sets the frames fetched
+    assert seen["T"] == 1  # RS_EMBED_AGRIFM_MAX_FRAMES only caps the frames fetched
     assert emb.meta["input_mode"] == "chw_single_frame"
     assert emb.meta["input_original_frames"] == 1
     assert emb.meta["input_frames"] == 1

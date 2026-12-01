@@ -138,10 +138,13 @@ def build_meta(
     t_dict = temporal_to_dict(temporal)
     product = product_for_collection(source) if source else None
     sensor_dict = _sensor_to_dict(sensor)
-    if temporal is not None and temporal.dates is not None and isinstance(sensor_dict, dict):
-        # Declared acquisition dates are fetched without the scene cloud filter.
-        if "cloudy_pct" in sensor_dict:
-            sensor_dict = {**sensor_dict, "cloudy_pct": None}
+    picked_scenes = (temporal is not None and temporal.dates is not None) or (
+        (extra or {}).get("frame_dates_source") == "selected"
+    )
+    if picked_scenes and isinstance(sensor_dict, dict) and "cloudy_pct" in sensor_dict:
+        # Declared acquisition dates and the scenes a fetch picked are fetched
+        # without the scene cloud filter.
+        sensor_dict = {**sensor_dict, "cloudy_pct": None}
 
     meta: dict[str, Any] = {
         "model": model,

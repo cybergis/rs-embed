@@ -20,14 +20,9 @@ from ..core.specs import (
     TemporalSpec,
 )
 from ..core.types import EmbedderCapabilities
-from ..providers import ProviderBase
 from ..providers.fetch import (
     count_distinct_frames,
     frame_diversity_meta,
-    sensor_fetch_kwargs,
-)
-from ..providers.fetch import (
-    fetch_multiframe_patch_raw_tchw as _fetch_multiframe_patch_raw_tchw,
 )
 from ..providers.resolution import (
     is_provider_backend,
@@ -44,19 +39,18 @@ from ..tools.runtime import (
 from ..tools.shape import (
     crop_grid_for_output,
     geo_roi_from_meta,
+    parallel_indexed_fetch,
     pool_for_output,
     prepare_square,
-    roi_fetch_meta,
     roi_is_full,
-    square_fetch_batch,
 )
-from ..tools.spatial import square_spatial
 from ..tools.temporal import (
     FramePlan,
     TemporalRegime,
     check_frame_timeline,
-    equal_frame_plan,
+    frame_sampling_meta,
     resolve_frame_timeline,
+    scene_frame_plan,
 )
 from .base import EmbedderBase
 from .config import model_config_value, resolve_config_positive_int
@@ -96,7 +90,7 @@ def _resize_tchw(x_tchw: np.ndarray, *, out_hw: int) -> tuple[np.ndarray, dict[s
 # AnySat standardizes every dataset, in pretraining and downstream alike, with
 # fixed per-band mean/std computed on that dataset's raw DN (upstream
 # compute_norm_vals in TreeSAT.py, Pastis.py). rs-embed's inputs are global GEE
-# S2 L2A composites, so the default uses Clay v1.5's published global S2 L2A
+# S2 L2A scenes, so the default uses Clay v1.5's published global S2 L2A
 # statistics as that dataset's estimate.
 _GLOBAL_L2A_S2_MEAN = np.array(
     [_CLAY_S2_STATS_BY_BAND[b][0] for b in _S2_10_BANDS], dtype=np.float32
@@ -231,11 +225,6 @@ def _normalize_anysat_pooled_source(value: Any) -> str:
     return resolved
 
 
-def _resolve_anysat_frames(default_frames: int) -> int:
-    """Frames per series: ``RS_EMBED_ANYSAT_FRAMES``, else *default_frames*."""
-    return max(1, int(os.environ.get("RS_EMBED_ANYSAT_FRAMES", str(default_frames))))
-
-
 def _resolve_anysat_runtime_config(
     *,
     model_config: dict[str, Any] | None,
@@ -320,24 +309,6 @@ def _resolve_anysat_runtime_config(
 def _doy0_from_dates(dates: tuple[str, ...]) -> np.ndarray:
     """AnySat 0-based day of year of each frame date."""
     return np.array([_doy0_from_iso(d) for d in dates], dtype=np.int64)
-
-
-def _fetch_s2_10_raw_tchw(
-    provider: ProviderBase,
-    spatial: SpatialSpec,
-    temporal: TemporalSpec,
-    *,
-    sensor: SensorSpec,
-    bins: tuple[tuple[str, str], ...],
-) -> np.ndarray:
-    raw = _fetch_multiframe_patch_raw_tchw(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        bins=bins,
-        **sensor_fetch_kwargs(sensor),
-    )
-    return np.clip(raw, 0.0, 10000.0).astype(np.float32)
 
 
 @lru_cache(maxsize=8)
@@ -620,10 +591,14 @@ class AnySatEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
-    # Frames are dated by day of year (bin midpoints when derived from a window).
+    # Frames are dated by day of year: a fetched scene by its acquisition, a
+    # provided series without dates by bin midpoints of the window.
     _temporal_regime = TemporalRegime(anchor="mid")
     DEFAULT_FETCH_WORKERS = 8
-    DEFAULT_FRAMES = 8
+    # Pretraining series are single scenes at the S2 revisit (PASTIS median gap
+    # 5 days), 8-114 per series.
+    DEFAULT_MAX_FRAMES = 16
+    FRAME_CADENCE_DAYS = 5
     _allow_auto_backend = True
 
     input_spec = ModelInputSpec.from_product(
@@ -632,7 +607,6 @@ class AnySatEmbedder(EmbedderBase):
         scale_m=10,
         cloudy_pct=30,
         temporal_mode="multi",
-        n_frames=8,
         image_size=24,
         expected_channels=10,
     )
@@ -660,9 +634,9 @@ class AnySatEmbedder(EmbedderBase):
                 "variant": "base",
                 "patch_size": _DEFAULT_PATCH_SIZE,
                 "image_size": self.input_spec.image_size,
-                "n_frames": self.DEFAULT_FRAMES,
+                "max_frames": self.DEFAULT_MAX_FRAMES,
+                "frame_cadence_days": self.FRAME_CADENCE_DAYS,
                 "scale_m": self.input_spec.scale_m,
-                "cloudy_pct": self.input_spec.cloudy_pct,
                 "composite": self.input_spec.composite,
                 "normalization": _DEFAULT_NORM_MODE,
                 "grid_feature_mode": "dense",
@@ -673,6 +647,14 @@ class AnySatEmbedder(EmbedderBase):
                     "type": "string",
                     "default": "base",
                     "choices": ["base"],
+                },
+                "max_frames": {
+                    "type": "int",
+                    "default": self.DEFAULT_MAX_FRAMES,
+                    "description": (
+                        "Most frames taken from a window: one scene per "
+                        f"{self.FRAME_CADENCE_DAYS} days of the window, up to this many."
+                    ),
                 },
                 "patch_size": {
                     "type": "int",
@@ -695,7 +677,10 @@ class AnySatEmbedder(EmbedderBase):
             },
             "notes": [
                 "AnySat expects S2 time-series + day-of-year dates.",
-                "This adapter builds T frames by splitting TemporalSpec.range into equal sub-windows.",
+                "Each frame is one S2 scene: the window is split into one bin per "
+                f"{self.FRAME_CADENCE_DAYS} days (at most max_frames) and each bin's least "
+                "cloudy scene is taken, cloudy or not; a bin without a scene gives no frame.",
+                "Day of year is each scene's acquisition date.",
                 "Loads AnySat from a vendored local runtime and optional Hugging Face checkpoint.",
                 "grid output defaults to AnySat output='dense'; pooled defaults to patch-grid pooling but can opt into native tile output.",
                 "patch_size sets the patch-token grid (image_size / patch_size per side); the dense grid stays at pixel resolution.",
@@ -709,8 +694,18 @@ class AnySatEmbedder(EmbedderBase):
     def sample_frames(
         self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
     ) -> FramePlan:
-        """``RS_EMBED_ANYSAT_FRAMES`` (default 8) equal sub-windows of the window."""
-        return equal_frame_plan(temporal, _resolve_anysat_frames(self.DEFAULT_FRAMES))
+        """One picked scene per ``FRAME_CADENCE_DAYS`` of the window, at most ``max_frames``."""
+        max_frames = resolve_config_positive_int(
+            model_config,
+            "max_frames",
+            env_var="RS_EMBED_ANYSAT_MAX_FRAMES",
+            renamed_from="RS_EMBED_ANYSAT_FRAMES",
+            default=self.DEFAULT_MAX_FRAMES,
+            model_name="AnySat",
+        )
+        return scene_frame_plan(
+            temporal, max_frames=max_frames, cadence_days=self.FRAME_CADENCE_DAYS
+        )
 
     @staticmethod
     def _resolve_fetch_workers(n_items: int) -> int:
@@ -740,9 +735,6 @@ class AnySatEmbedder(EmbedderBase):
 
         ss = self.resolve_input_sensor(sensor)
         t = temporal_to_range(temporal)
-        # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
-        # when the API prefetched a square. The output grid is cropped back to it.
-        geo_roi = geo_roi_from_meta(fetch_meta)
         runtime_cfg = _resolve_anysat_runtime_config(
             model_config=model_config,
         )
@@ -757,20 +749,23 @@ class AnySatEmbedder(EmbedderBase):
         patch_size_m = int(runtime_cfg["patch_size_m"])
 
         if input_chw is None:
-            provider = self._get_provider(backend)
-            spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
-            raw_tchw = _fetch_s2_10_raw_tchw(
-                provider,
-                spatial,
-                t,
+            fr = self.fetch_input(
+                self._get_provider(backend),
+                spatial=spatial,
+                temporal=t,
                 sensor=ss,
-                bins=plan.bins,
+                model_config=model_config,
             )
-        else:
-            # A provided series keeps its own T (its dates follow its frames); a
-            # single CHW image is one frame with one date, as upstream AnySat
-            # feeds single images.
-            raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="anysat")
+            assert fr is not None
+            input_chw, fetch_meta = fr.data, fr.meta
+        # The fetch-square ROI window (the output is cropped back to it) and the
+        # picked scenes' dates, from our own fetch or the API/export prefetch.
+        geo_roi = geo_roi_from_meta(fetch_meta)
+        frame_dates = (fetch_meta or {}).get("frame_dates")
+        # A provided series keeps its own T (its dates follow its frames); a
+        # single CHW image is one frame with one date, as upstream AnySat feeds
+        # single images.
+        raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="anysat")
         source_frames = int(raw_tchw.shape[0])
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
@@ -781,7 +776,11 @@ class AnySatEmbedder(EmbedderBase):
         )
 
         timeline = resolve_frame_timeline(
-            t, n_frames=source_frames, regime=self._temporal_regime, bins=plan.bins
+            t,
+            n_frames=source_frames,
+            regime=self._temporal_regime,
+            bins=plan.bins,
+            dates=frame_dates,
         )
         timeline_meta = check_frame_timeline(timeline, self._temporal_regime, model="AnySat")
         doy0_values = _doy0_from_dates(timeline.dates)
@@ -858,6 +857,7 @@ class AnySatEmbedder(EmbedderBase):
                 "n_frames": int(raw_tchw.shape[0]),
                 **diversity_meta,
                 "doy0_values": tuple(int(v) for v in doy0_values.tolist()),
+                **frame_sampling_meta(timeline, plan.meta),
                 **timeline.meta(),
                 **timeline_meta,
                 "device": dev,
@@ -916,18 +916,17 @@ class AnySatEmbedder(EmbedderBase):
         provider = self._get_provider(backend)
         # Validate the runtime config before fetching anything.
         _resolve_anysat_runtime_config(model_config=model_config)
-        plan = self.plan_frames(t, model_config)
 
-        # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
-        # the output is cropped back. square_fetch_batch handles square + parallel.
-        raws, geo_rois = square_fetch_batch(
-            spatials,
-            lambda sq: _fetch_s2_10_raw_tchw(
+        # Fetch each ROI as the direct path does, then embed it with its fetch
+        # meta (ROI window, picked scene dates).
+        fetched = parallel_indexed_fetch(
+            len(spatials),
+            lambda i: self.fetch_input(
                 provider,
-                sq,
-                t,
+                spatial=spatials[i],
+                temporal=t,
                 sensor=ss,
-                bins=plan.bins,
+                model_config=model_config,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )
@@ -939,9 +938,9 @@ class AnySatEmbedder(EmbedderBase):
                 output=output,
                 backend=backend,
                 device=device,
-                input_chw=raw,
+                input_chw=fr.data,
                 model_config=model_config,
-                fetch_meta=roi_fetch_meta(gr),
+                fetch_meta=fr.meta,
             )
-            for sp, raw, gr in zip(spatials, raws, geo_rois, strict=True)
+            for sp, fr in zip(spatials, fetched, strict=True)
         ]

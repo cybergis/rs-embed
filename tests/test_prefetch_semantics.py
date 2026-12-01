@@ -11,6 +11,7 @@ olmoearth's [T,C,H,W] series to a single composite.
 from __future__ import annotations
 
 import warnings
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
@@ -26,7 +27,7 @@ from rs_embed.tools.serialization import input_cache_key, sensor_cache_key
 
 def test_fetch_semantics_classification():
     assert fetch_semantics_for_model("olmoearth").startswith("custom:")
-    # own frame sampling (RS_EMBED_*_FRAMES): never shares another model's series
+    # own frame sampling (picked scenes): never shares another model's series
     assert fetch_semantics_for_model("agrifm") == "series:AgriFMEmbedder"
     assert fetch_semantics_for_model("anysat") == "series:AnySatEmbedder"
     assert fetch_semantics_for_model("clay") == "single"
@@ -89,6 +90,15 @@ class _FakeProvider:
     def ensure_ready(self):
         return None
 
+    def list_acquisitions(self, *, spatial, temporal, collection):
+        """A scene every 10 days from the window's start."""
+        day, end = date.fromisoformat(temporal.start), date.fromisoformat(temporal.end)
+        listed = []
+        while day < end:
+            listed.append((day.isoformat(), float((len(listed) * 37) % 100)))
+            day += timedelta(days=10)
+        return listed
+
     def fetch_sensor_patch_chw(self, *, sensor=None, **kw):
         self.n_single += 1
         return (self.rng.random((len(sensor.bands), 24, 24)) * 3000).astype(np.float32)
@@ -143,7 +153,7 @@ def test_export_same_sensor_split_by_semantics(fake_export):
     semantics: each must get its own fetch with its own shape."""
     run, provider = fake_export
     shapes = run(["agrifm", "clay"])
-    assert shapes["agrifm"][:2] == (8, 10)  # equal-division 8-frame series
+    assert shapes["agrifm"][:2] == (10, 10)  # one frame per listed scene
     assert shapes["clay"] == (10, 24, 24)
     assert provider.n_multi == 1 and provider.n_single == 1
 
@@ -152,12 +162,20 @@ def test_export_models_with_their_own_frame_sampling_fetch_their_own_series(
     fake_export, monkeypatch
 ):
     """agrifm and anysat share a sensor but each samples its own frames: a shared
-    fetch used to give anysat agrifm's 8 frames whatever RS_EMBED_ANYSAT_FRAMES said."""
-    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "4")
+    fetch used to give anysat agrifm's frames whatever anysat's own setting said."""
+    monkeypatch.setenv("RS_EMBED_ANYSAT_MAX_FRAMES", "4")
     run, provider = fake_export
     shapes = run(["agrifm", "anysat"])
     assert provider.n_multi == 2 and provider.n_single == 0
-    assert shapes["agrifm"][:2] == (8, 10)
+    # 2019-06-01..08-31 lists 10 scenes, 10 days apart. agrifm's 16 bins of
+    # ~6 days hold one each; anysat's 4 bins of ~23 days keep their least cloudy.
+    days = {tuple(a for a, _ in call["bins"]) for call in provider.multi_calls}
+    assert days == {
+        tuple(f"2019-{d}" for d in ("06-01", "06-11", "06-21", "07-01", "07-11"))
+        + tuple(f"2019-{d}" for d in ("07-21", "07-31", "08-10", "08-20", "08-30")),
+        ("2019-06-01", "2019-07-01", "2019-07-31", "2019-08-30"),
+    }
+    assert shapes["agrifm"][:2] == (10, 10)
     assert shapes["anysat"][:2] == (4, 10)
 
 

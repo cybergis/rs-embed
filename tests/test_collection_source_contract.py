@@ -44,9 +44,15 @@ class _Stop(Exception):
 class _RecordingProvider:
     def __init__(self):
         self.requests = []
+        self.listings = []
 
     def ensure_ready(self):
         return None
+
+    def list_acquisitions(self, *, spatial, temporal, collection):
+        # Models that pick scenes list them first: one scene, on the window's first day.
+        self.listings.append(collection)
+        return [(str(temporal.start), 0.0)]
 
     def fetch_sensor_patch_chw(self, *, spatial, temporal, sensor, to_float_image=False):
         self.requests.append((sensor.collection, tuple(sensor.bands), sensor.scale_m))
@@ -82,8 +88,11 @@ def _fetch_requests(emb, path, sensor):
                 embedder=emb, provider=provider, spatial=_SPATIAL, temporal=_TEMPORAL, sensor=sensor
             )
     except Exception as exc:  # _Stop, possibly wrapped by a parallel fetch
-        return provider.requests, exc
-    return provider.requests, None
+        error = exc
+    else:
+        error = None
+    assert set(provider.listings) <= {sensor.collection}, provider.listings
+    return provider.requests, error
 
 
 def test_sensor_fetch_kwargs_carries_the_fetch_fields():

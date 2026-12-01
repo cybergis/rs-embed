@@ -93,7 +93,7 @@ Relevant for sequence models such as `prithvi`, `olmoearth`, `galileo`, `anysat`
 
 - Keep the temporal window meaningful for the real task.
 - For window-adaptive models (`prithvi`, `olmoearth`, `galileo`), the frame count follows the window — widen the window for more frames, or pass `temporal_mode="single"` for one cheap composite.
-- Increase the fixed frame count (`anysat`, `agrifm`) only if you actually want a finer temporal summary.
+- Scene-based models (`anysat`, `agrifm`) take one scene per 5 days of the window, at most `max_frames` (16); raise `max_frames` only if you want more scenes from a long window.
 - A model with 8 frames is not simply a slower version of the same 4-frame experiment — it is a different temporal design choice.
 
 ---

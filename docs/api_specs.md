@@ -369,9 +369,10 @@ Multi-temporal models (`olmoearth`, `galileo`, `prithvi`, `anysat`, `agrifm`) at
 | -------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `n_frames`                                                     | all temporal models                     | Temporal frames actually encoded.                                                                                   |
 | `n_bins`, `dropped_bins`                                       | `olmoearth`                             | Bins the window produced, and the `[start, end]` ranges dropped for lack of imagery (drop model).                   |
-| `n_frames_requested`, `n_distinct_frames`, `n_backfilled_frames` | `prithvi`, `galileo`, `anysat`, `agrifm` | Frames requested from the provider, those carrying distinct imagery, and those back-filled with the whole-window composite (duplicates). |
+| `n_bins`, `frame_dates`                                        | `anysat`, `agrifm`                      | Bins the window produced, and the acquisition days of the scenes taken (a bin without a scene gives no frame).      |
+| `n_frames_requested`, `n_distinct_frames`, `n_backfilled_frames` | `prithvi`, `galileo` | Frames requested from the provider, those carrying distinct imagery, and those back-filled with the whole-window composite (duplicates). |
 
-A `UserWarning` is emitted whenever frames were dropped (`olmoearth`) or back-filled (the others), so the degradation surfaces in interactive use as well as in metadata.
+A `UserWarning` is emitted whenever frames were dropped (`olmoearth`) or back-filled (`prithvi`, `galileo`), so the degradation surfaces in interactive use as well as in metadata.
 
 #### Example
 

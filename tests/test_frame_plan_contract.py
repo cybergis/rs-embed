@@ -7,12 +7,14 @@ the request's ``model_config``: galileo ignored ``n_frames``, prithvi ignored
 path then refused), anysat and agrifm ignored ``RS_EMBED_*_FRAMES``. Here the
 direct ``get_embedding`` fetch, the API/export prefetch
 (``fetch_embedder_input``) and the batch fetch must each request exactly
-``plan_frames(temporal, model_config).bins``.
+``plan_frames(temporal, model_config).bins``; for a plan that picks one scene
+per bin, the same picked days, at most one per bin.
 """
 
 from __future__ import annotations
 
 import inspect
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
@@ -62,15 +64,34 @@ _CASES = [
     ("prithvi", _YEAR, {"max_frames": 1}, {}),
     ("olmoearth", _SUMMER, None, {}),
     ("olmoearth", _SUMMER, {"temporal_mode": "single"}, {}),
-    ("anysat", _YEAR, None, {"RS_EMBED_ANYSAT_FRAMES": "4"}),
-    ("agrifm", _YEAR, None, {"RS_EMBED_AGRIFM_FRAMES": "5"}),
+    ("anysat", _YEAR, None, {}),
+    ("anysat", _YEAR, None, {"RS_EMBED_ANYSAT_MAX_FRAMES": "4"}),
+    ("anysat", _SUMMER, {"max_frames": 24}, {}),
+    ("agrifm", _SUMMER, None, {}),
+    ("agrifm", _YEAR, {"max_frames": 5}, {}),
     # declared acquisition dates: one day each, whatever the model's own sampling
     ("galileo", _DECLARED, {"n_frames": 5}, {}),
     ("prithvi", _DECLARED, None, {}),
     ("olmoearth", _DECLARED, None, {}),
-    ("anysat", _DECLARED, None, {"RS_EMBED_ANYSAT_FRAMES": "4"}),
+    ("anysat", _DECLARED, {"max_frames": 4}, {}),
     ("agrifm", _DECLARED, None, {}),
 ]
+
+
+class _Provider:
+    """Lists a scene every 4 days of the request window, its cloud cover varying."""
+
+    def list_acquisitions(self, *, spatial, temporal, collection):
+        day, end = date.fromisoformat(temporal.start), date.fromisoformat(temporal.end)
+        listed = []
+        while day < end:
+            listed.append((day.isoformat(), float((len(listed) * 37) % 100)))
+            day += timedelta(days=4)
+        return listed
+
+
+def _one_day_bins(dates) -> tuple[tuple[str, str], ...]:
+    return tuple((d, (date.fromisoformat(d) + timedelta(days=1)).isoformat()) for d in dates)
 
 
 def _self_sampling_models() -> set[str]:
@@ -87,7 +108,9 @@ def test_every_self_sampling_model_is_covered():
 
 def _install_spies(monkeypatch, module, seen: list):
     def multi(provider, *, temporal, bins=None, n_frames=8, **kw):
-        if bins is None:  # the provider's own equal split
+        if bins is None and temporal.dates is not None:  # picked scenes, one day each
+            bins = _one_day_bins(temporal.dates)
+        elif bins is None:  # the provider's own equal split
             bins = split_date_range(temporal.start, temporal.end, n_frames)
         seen.append(tuple(tuple(b) for b in bins))
         raise _Stop
@@ -136,8 +159,8 @@ def test_direct_prefetch_and_batch_fetch_the_planned_frames(
     seen: list = []
     _install_spies(monkeypatch, _MODULES[model], seen)
     emb = get_embedder_cls(model)()
-    emb._get_provider = lambda backend: object()
-    planned = emb.plan_frames(temporal, model_config).bins
+    emb._get_provider = lambda backend: _Provider()
+    plan = emb.plan_frames(temporal, model_config)
     common = dict(sensor=None, output=OutputSpec.pooled(), backend="gee", device="cpu")
 
     with pytest.raises(_Stop):  # direct path
@@ -147,7 +170,7 @@ def test_direct_prefetch_and_batch_fetch_the_planned_frames(
     with pytest.raises(_Stop):  # API / export prefetch
         fetch_embedder_input(
             embedder=emb,
-            provider=object(),
+            provider=_Provider(),
             spatial=_POINT,
             temporal=temporal,
             sensor=emb.resolve_input_sensor(None),
@@ -160,7 +183,14 @@ def test_direct_prefetch_and_batch_fetch_the_planned_frames(
             **common,
             **_kw(emb.get_embeddings_batch, model_config),
         )
-    assert seen == [planned] * 3
+    if plan.frames == "composite":
+        assert seen == [plan.bins] * 3
+        return
+    assert seen == [seen[0]] * 3  # the same picked days on every path
+    days = [a for a, _ in seen[0]]
+    assert seen[0] == _one_day_bins(days) and days == sorted(days)
+    per_bin = [sum(a <= d < b for d in days) for a, b in plan.bins]
+    assert max(per_bin) == 1 and sum(per_bin) == len(days)
 
 
 def test_declared_dates_are_the_planned_frames_for_every_self_sampling_model():

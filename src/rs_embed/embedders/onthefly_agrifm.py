@@ -23,14 +23,9 @@ from ..core.specs import (
     TemporalSpec,
 )
 from ..core.types import EmbedderCapabilities
-from ..providers import ProviderBase
 from ..providers.fetch import (
     count_distinct_frames,
     frame_diversity_meta,
-    sensor_fetch_kwargs,
-)
-from ..providers.fetch import (
-    fetch_multiframe_patch_raw_tchw as _fetch_multiframe_patch_raw_tchw,
 )
 from ..providers.resolution import (
     is_provider_backend,
@@ -45,14 +40,18 @@ from ..tools.runtime import (
 from ..tools.shape import (
     crop_grid_for_output,
     geo_roi_from_meta,
+    parallel_indexed_fetch,
     pool_for_output,
     prepare_square,
-    roi_fetch_meta,
-    square_fetch_batch,
 )
-from ..tools.spatial import square_spatial
-from ..tools.temporal import FramePlan, equal_frame_plan
+from ..tools.temporal import (
+    FramePlan,
+    frame_sampling_meta,
+    known_frame_timeline,
+    scene_frame_plan,
+)
 from .base import EmbedderBase
+from .config import resolve_config_positive_int
 from .meta import build_meta, temporal_to_range
 from .shared import grid_to_dataarray, verify_loaded_params
 
@@ -512,23 +511,6 @@ def _load_agrifm(
     return model, meta, dev
 
 
-def _fetch_s2_10_raw_tchw(
-    provider: ProviderBase,
-    spatial: SpatialSpec,
-    temporal: TemporalSpec,
-    *,
-    sensor: SensorSpec,
-    bins: tuple[tuple[str, str], ...],
-) -> np.ndarray:
-    return _fetch_multiframe_patch_raw_tchw(
-        provider,
-        spatial=spatial,
-        temporal=temporal,
-        bins=bins,
-        **sensor_fetch_kwargs(sensor),
-    )
-
-
 def _agrifm_forward_grid(
     model, x_tchw: np.ndarray, *, device: str
 ) -> tuple[np.ndarray, dict[str, Any]]:
@@ -583,7 +565,9 @@ class AgriFMEmbedder(EmbedderBase):
     _fixed_input_bands = True
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_IMAGE_SIZE = 224
-    DEFAULT_FRAMES = 8
+    # Pretraining series are 3-32 scenes of 5-day data.
+    DEFAULT_MAX_FRAMES = 16
+    FRAME_CADENCE_DAYS = 5
     DEFAULT_NORM = "agrifm_stats"
 
     input_spec = ModelInputSpec.from_product(
@@ -592,7 +576,6 @@ class AgriFMEmbedder(EmbedderBase):
         scale_m=10,
         cloudy_pct=30,
         temporal_mode="multi",
-        n_frames=8,
         image_size=224,
         expected_channels=10,
     )
@@ -603,6 +586,7 @@ class AgriFMEmbedder(EmbedderBase):
         input_chw=True,
         fetch_meta=True,
         batch_fetch_metas=True,
+        model_config_single=True,
         model_config_batch=True,
         model_config_batch_inputs=True,
     )
@@ -618,14 +602,29 @@ class AgriFMEmbedder(EmbedderBase):
             "output": ["pooled", "grid"],
             "defaults": {
                 "scale_m": self.input_spec.scale_m,
-                "cloudy_pct": self.input_spec.cloudy_pct,
                 "composite": self.input_spec.composite,
                 "image_size": self.DEFAULT_IMAGE_SIZE,
-                "n_frames": self.DEFAULT_FRAMES,
+                "max_frames": self.DEFAULT_MAX_FRAMES,
+                "frame_cadence_days": self.FRAME_CADENCE_DAYS,
                 "norm_mode": self.DEFAULT_NORM,
                 "auto_download_ckpt": True,
                 "default_ckpt_url": _AGRIFM_DEFAULT_CKPT_URL,
             },
+            "model_config": {
+                "max_frames": {
+                    "type": "int",
+                    "default": self.DEFAULT_MAX_FRAMES,
+                    "description": (
+                        "Most frames taken from a window: one scene per "
+                        f"{self.FRAME_CADENCE_DAYS} days of the window, up to this many."
+                    ),
+                },
+            },
+            "notes": [
+                "Each frame is one S2 scene: the window is split into one bin per "
+                f"{self.FRAME_CADENCE_DAYS} days (at most max_frames) and each bin's least "
+                "cloudy scene is taken, cloudy or not; a bin without a scene gives no frame.",
+            ],
             "required_env": [],
         }
 
@@ -633,15 +632,21 @@ class AgriFMEmbedder(EmbedderBase):
     def _default_sensor() -> SensorSpec:
         return AgriFMEmbedder.input_spec.to_sensor_spec()
 
-    def _resolve_frames(self) -> int:
-        """Frames per series: ``RS_EMBED_AGRIFM_FRAMES``, else ``DEFAULT_FRAMES``."""
-        return max(1, int(os.environ.get("RS_EMBED_AGRIFM_FRAMES", str(self.DEFAULT_FRAMES))))
-
     def sample_frames(
         self, temporal: TemporalSpec, model_config: dict[str, Any] | None = None
     ) -> FramePlan:
-        """``RS_EMBED_AGRIFM_FRAMES`` (default 8) equal sub-windows of the window."""
-        return equal_frame_plan(temporal, self._resolve_frames())
+        """One picked scene per ``FRAME_CADENCE_DAYS`` of the window, at most ``max_frames``."""
+        max_frames = resolve_config_positive_int(
+            model_config,
+            "max_frames",
+            env_var="RS_EMBED_AGRIFM_MAX_FRAMES",
+            renamed_from="RS_EMBED_AGRIFM_FRAMES",
+            default=self.DEFAULT_MAX_FRAMES,
+            model_name="AgriFM",
+        )
+        return scene_frame_plan(
+            temporal, max_frames=max_frames, cadence_days=self.FRAME_CADENCE_DAYS
+        )
 
     @staticmethod
     def _resolve_fetch_workers(n_items: int) -> int:
@@ -663,6 +668,7 @@ class AgriFMEmbedder(EmbedderBase):
         backend: str,
         device: str = "auto",
         input_chw: np.ndarray | None = None,
+        model_config: dict[str, Any] | None = None,
         fetch_meta: dict[str, Any] | None = None,
     ) -> Embedding:
         if not is_provider_backend(backend, allow_auto=True):
@@ -671,10 +677,7 @@ class AgriFMEmbedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
-        # Fetch-square ROI window: from the direct fetch, or carried in fetch_meta
-        # when the API prefetched a square. The output grid is cropped back to it.
-        geo_roi = geo_roi_from_meta(fetch_meta)
-        plan = self.plan_frames(t)
+        plan = self.plan_frames(t, model_config)
         image_size = max(
             16, int(os.environ.get("RS_EMBED_AGRIFM_IMG", str(self.DEFAULT_IMAGE_SIZE)))
         )
@@ -684,20 +687,34 @@ class AgriFMEmbedder(EmbedderBase):
         input_mode = "provider_multiframe"
         input_original_frames: int | None = None
         if input_chw is None:
-            spatial, geo_roi = square_spatial(spatial)  # enlarge rectangle to square
-            raw_tchw = _fetch_s2_10_raw_tchw(
+            fr = self.fetch_input(
                 self._get_provider(backend),
-                spatial,
-                t,
+                spatial=spatial,
+                temporal=t,
                 sensor=sensor,
-                bins=plan.bins,
+                model_config=model_config,
             )
+            assert fr is not None
+            raw_tchw = _coerce_input_to_tchw(fr.data, expected_channels=10, model_name="agrifm")
+            fetch_meta = fr.meta
         else:
             # A provided series keeps its own T; a single CHW image is one frame
             # (T=1), as upstream AgriFM feeds single-date data.
             raw_tchw = _coerce_input_to_tchw(input_chw, expected_channels=10, model_name="agrifm")
             input_original_frames = int(raw_tchw.shape[0])
             input_mode = "chw_single_frame" if np.ndim(input_chw) == 3 else "tchw_exact"
+        # The fetch-square ROI window (the output is cropped back to it) and the
+        # picked scenes' dates, from our own fetch or the API/export prefetch.
+        geo_roi = geo_roi_from_meta(fetch_meta)
+        # AgriFM takes no dates; known ones are recorded as provenance.
+        timeline = known_frame_timeline(
+            t, n_frames=int(raw_tchw.shape[0]), dates=(fetch_meta or {}).get("frame_dates")
+        )
+        dates_meta = (
+            {**frame_sampling_meta(timeline, plan.meta), **timeline.meta()}
+            if timeline is not None
+            else {}
+        )
 
         # Frame diversity of the series actually fed to the encoder (tiles preserve
         # the back-filled duplicates), so it lands on the tiled path too.
@@ -757,6 +774,7 @@ class AgriFMEmbedder(EmbedderBase):
                 "grid_hw": (int(grid.shape[1]), int(grid.shape[2])),
                 "shape_prep": shape_prep,
                 **diversity_meta,
+                **dates_meta,
                 **check_meta,
                 **wmeta,
                 **fmeta,
@@ -792,10 +810,6 @@ class AgriFMEmbedder(EmbedderBase):
         backend: str = "auto",
         device: str = "auto",
     ) -> list[Embedding]:
-        if model_config is not None:
-            # Same contract as the base batch path: an unsupported
-            # model_config raises ModelError instead of TypeError/silence.
-            self._require_model_config_support(model_config)
         if not spatials:
             return []
         if not is_provider_backend(backend, allow_auto=True):
@@ -804,18 +818,17 @@ class AgriFMEmbedder(EmbedderBase):
         sensor = self.resolve_input_sensor(sensor)
 
         t = temporal_to_range(temporal)
-        plan = self.plan_frames(t)
         provider = self._get_provider(backend)
-        # Square-fetch each ROI, then re-feed get_embedding with the ROI window so
-        # the output is cropped back. square_fetch_batch handles square + parallel.
-        raws, geo_rois = square_fetch_batch(
-            spatials,
-            lambda sq: _fetch_s2_10_raw_tchw(
+        # Fetch each ROI as the direct path does, then embed it with its fetch
+        # meta (ROI window, picked scene dates).
+        fetched = parallel_indexed_fetch(
+            len(spatials),
+            lambda i: self.fetch_input(
                 provider,
-                sq,
-                t,
+                spatial=spatials[i],
+                temporal=t,
                 sensor=sensor,
-                bins=plan.bins,
+                model_config=model_config,
             ),
             max_workers=self._resolve_fetch_workers(len(spatials)),
         )
@@ -827,8 +840,9 @@ class AgriFMEmbedder(EmbedderBase):
                 output=output,
                 backend=backend,
                 device=device,
-                input_chw=raw,
-                fetch_meta=roi_fetch_meta(gr),
+                input_chw=fr.data,
+                model_config=model_config,
+                fetch_meta=fr.meta,
             )
-            for sp, raw, gr in zip(spatials, raws, geo_rois, strict=True)
+            for sp, fr in zip(spatials, fetched, strict=True)
         ]

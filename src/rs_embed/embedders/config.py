@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from numbers import Integral, Real
 from typing import Any
 
@@ -56,16 +57,28 @@ def resolve_config_positive_int(
     default: int,
     model_name: str,
     max_value: int | None = None,
+    renamed_from: str | None = None,
 ) -> int:
     """``model_config[key]``, else ``$env_var``, else *default*, as a positive int.
 
     A bool or a fractional number raises instead of being truncated.
+    *renamed_from* is the environment variable's old name: still read when
+    *env_var* is unset, with a ``FutureWarning``.
     """
     value = model_config_value(model_config, key)
     source = "model_config"
     if value is None:
         value = os.environ.get(env_var, "").strip() or None
         source = env_var
+    if value is None and renamed_from:
+        value = os.environ.get(renamed_from, "").strip() or None
+        source = renamed_from
+        if value is not None:
+            warnings.warn(
+                f"{renamed_from} is renamed {env_var}; set that instead.",
+                FutureWarning,
+                stacklevel=2,
+            )
     if value is None:
         return int(default)
     n = _exact_int(value)

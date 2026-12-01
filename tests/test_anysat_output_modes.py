@@ -100,7 +100,7 @@ def _embedder_with_fake_model(monkeypatch, *, shape_prep=None):
         monkeypatch.delenv(key)
     model = _FakeAnySatModel()
     _patch_fake_torch(monkeypatch)
-    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "2")
+    monkeypatch.setenv("RS_EMBED_ANYSAT_MAX_FRAMES", "2")
     monkeypatch.setattr(
         anysat,
         "_load_anysat",

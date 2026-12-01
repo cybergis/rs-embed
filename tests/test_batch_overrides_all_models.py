@@ -580,74 +580,43 @@ def test_thor_batch_prefetch_passes_s1_raw_input(monkeypatch):
     assert seen[0][2] == "s1"
 
 
-def test_anysat_batch_prefetch_passes_raw_input(monkeypatch):
-    import rs_embed.embedders.onthefly_anysat as anysat
+@pytest.mark.parametrize("cls", [AnySatEmbedder, AgriFMEmbedder])
+def test_scene_models_batch_embeds_each_fetch_with_its_meta(cls, monkeypatch):
+    """The batch path fetches each ROI with fetch_input, as the direct path does,
+    and hands each embedding its fetch meta (ROI window, picked scene dates)."""
+    from rs_embed.core.types import FetchResult
 
-    emb = AnySatEmbedder()
-    monkeypatch.setenv("RS_EMBED_ANYSAT_FETCH_WORKERS", "1")
-    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "3")
+    emb = cls()
     monkeypatch.setattr(emb, "_get_provider", lambda _backend: object())
-    monkeypatch.setattr(
-        anysat,
-        "_fetch_s2_10_raw_tchw",
-        lambda provider, spatial, temporal, **kw: np.full((3, 10, 8, 8), 4321.0, dtype=np.float32),
-    )
+    fetched = []
+
+    def _fetch_input(provider, *, spatial, temporal, sensor, model_config=None, **kw):
+        fetched.append(model_config)
+        raw = np.full((3, 10, 8, 8), spatial.lon, dtype=np.float32)
+        return FetchResult(data=raw, meta={"frame_dates": [f"2020-06-0{int(spatial.lon) + 1}"]})
 
     seen = []
 
     def _fake_get_embedding(**kw):
-        arr = kw["input_chw"]
-        seen.append((arr.shape[0], arr.shape[1], float(arr.max())))
+        seen.append((float(kw["input_chw"].max()), kw["fetch_meta"], kw["model_config"]))
         return Embedding(data=np.array([kw["spatial"].lon], dtype=np.float32), meta={})
 
+    monkeypatch.setattr(emb, "fetch_input", _fetch_input)
     monkeypatch.setattr(emb, "get_embedding", _fake_get_embedding)
 
     out = emb.get_embeddings_batch(
         spatials=_spatials(2),
         temporal=TemporalSpec.range("2020-06-01", "2020-08-31"),
+        model_config={"max_frames": 3},
         output=OutputSpec.pooled(),
         backend="gee",
     )
 
-    assert len(out) == 2
-    assert seen[0][0] == 3
-    assert seen[0][1] == 10
-    assert seen[0][2] >= 4321.0
-
-
-def test_agrifm_batch_prefetch_passes_raw_input(monkeypatch):
-    import rs_embed.embedders.onthefly_agrifm as agri
-
-    emb = AgriFMEmbedder()
-    monkeypatch.setenv("RS_EMBED_AGRIFM_FETCH_WORKERS", "1")
-    monkeypatch.setenv("RS_EMBED_AGRIFM_FRAMES", "4")
-    monkeypatch.setattr(emb, "_get_provider", lambda _backend: object())
-    monkeypatch.setattr(
-        agri,
-        "_fetch_s2_10_raw_tchw",
-        lambda provider, spatial, temporal, **kw: np.full((4, 10, 8, 8), 2222.0, dtype=np.float32),
-    )
-
-    seen = []
-
-    def _fake_get_embedding(**kw):
-        arr = kw["input_chw"]
-        seen.append((arr.shape[0], arr.shape[1], float(arr.max())))
-        return Embedding(data=np.array([kw["spatial"].lon], dtype=np.float32), meta={})
-
-    monkeypatch.setattr(emb, "get_embedding", _fake_get_embedding)
-
-    out = emb.get_embeddings_batch(
-        spatials=_spatials(2),
-        temporal=TemporalSpec.range("2020-06-01", "2020-08-31"),
-        output=OutputSpec.pooled(),
-        backend="gee",
-    )
-
-    assert len(out) == 2
-    assert seen[0][0] == 4
-    assert seen[0][1] == 10
-    assert seen[0][2] >= 2222.0
+    assert len(out) == 2 and fetched == [{"max_frames": 3}] * 2
+    assert seen == [
+        (0.0, {"frame_dates": ["2020-06-01"]}, {"max_frames": 3}),
+        (1.0, {"frame_dates": ["2020-06-02"]}, {"max_frames": 3}),
+    ]
 
 
 def test_wildsat_batch_prefetch_passes_raw_input(monkeypatch):
@@ -920,10 +889,10 @@ def test_satmaepp_batch_outputs_align_with_spatials(monkeypatch):
 
 @pytest.mark.parametrize(
     "embedder_cls",
-    # tessera/copernicus dropped out of this list when their get_embedding
-    # gained a model_config channel (cache_dir/data_dir); their batch guard
-    # now passes and forwards model_config per item instead of raising.
-    [AgriFMEmbedder, GSEAnnualEmbedder],
+    # tessera/copernicus (cache_dir/data_dir) and agrifm (max_frames) dropped
+    # out of this list when their get_embedding gained a model_config channel;
+    # their batch paths now forward model_config per item instead of raising.
+    [GSEAnnualEmbedder],
 )
 def test_batch_rejects_unsupported_model_config_with_model_error(embedder_cls):
     """Regression (review M7): these batch overrides had no model_config

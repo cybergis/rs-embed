@@ -570,10 +570,11 @@ def test_a_window_without_any_scene_or_listing_raises():
         def list_acquisitions(self, **kw):
             raise ProviderError("Provider 'x' does not list acquisitions.")
 
-    with pytest.raises(ModelError, match="does not list acquisitions"):
-        ru.select_scene_dates(
-            _NoListing(), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
-        )
+    for provider in (_NoListing(), object()):  # object(): not built on ProviderBase
+        with pytest.raises(ModelError, match="does not list acquisitions"):
+            ru.select_scene_dates(
+                provider, spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
+            )
 
 
 def test_a_scene_plan_fetches_the_picked_days_and_returns_them():

@@ -166,7 +166,7 @@ def test_equal_frame_plan_is_the_providers_equal_split():
 
 
 def test_declared_dates_replace_every_models_own_sampling(monkeypatch):
-    monkeypatch.setenv("RS_EMBED_ANYSAT_FRAMES", "3")
+    monkeypatch.setenv("RS_EMBED_ANYSAT_MAX_FRAMES", "3")
     t = TemporalSpec.at("2022-04-03", "2022-07-22")
     expected = (("2022-04-03", "2022-04-04"), ("2022-07-22", "2022-07-23"))
     for model, cfg in [("anysat", None), ("galileo", {"n_frames": 5}), ("prithvi", None)]:

@@ -180,6 +180,28 @@ def equal_frame_plan(
     return FramePlan(split_date_range(start, end, n_frames), dict(meta or {}))
 
 
+def scene_frame_plan(
+    temporal: TemporalSpec, *, max_frames: int, cadence_days: int = 5
+) -> FramePlan:
+    """One picked scene per bin: the window in ``days // cadence_days`` equal bins.
+
+    The bin count is clamped to ``1..max_frames``, so a bin is never shorter
+    than *cadence_days* (a model's nominal revisit) and a long window gets
+    longer bins rather than more frames.
+    """
+    start, end = temporal_to_start_end(temporal)
+    days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+    n = max(1, min(int(max_frames), days // int(cadence_days)))
+    meta = {
+        "temporal_mode": "multi",
+        "temporal_sampling": "scene_per_bin",
+        "n_bins": n,
+        "max_frames": int(max_frames),
+        "cadence_days": int(cadence_days),
+    }
+    return FramePlan(split_date_range(start, end, n), meta, frames="scene")
+
+
 # ---------------------------------------------------------------------------
 # Per-frame dates of time-encoding models
 # ---------------------------------------------------------------------------
@@ -246,6 +268,34 @@ def _bin_date(start: str, end: str, anchor: str) -> str:
     return str(start) if anchor == "start" else midpoint_date(start, end)
 
 
+def known_frame_timeline(
+    temporal: TemporalSpec, *, n_frames: int, dates: Sequence[str] | None = None
+) -> FrameTimeline | None:
+    """The frames' acquisition dates when they are known, else ``None``.
+
+    Rules 1 and 2 of :func:`resolve_frame_timeline`: declared dates
+    (``TemporalSpec.at``), then the dates of the scenes the fetch picked
+    (*dates*); either must count exactly *n_frames*. Models that do not encode
+    time record these as provenance without deriving dates from the window.
+    """
+    n = int(n_frames)
+    if temporal.dates is not None:
+        if len(temporal.dates) != n:
+            raise ModelError(
+                f"TemporalSpec.at declares {len(temporal.dates)} acquisition date(s) but "
+                f"the model received {n} frame(s); give one date per frame."
+            )
+        return FrameTimeline(tuple(temporal.dates), "acquisition")
+    if dates is not None:
+        if len(dates) != n:
+            raise ModelError(
+                f"The fetch picked {len(dates)} scene date(s) for {n} frame(s); "
+                "the frames and their dates must come from the same fetch."
+            )
+        return FrameTimeline(tuple(str(d) for d in dates), "selected")
+    return None
+
+
 def resolve_frame_timeline(
     temporal: TemporalSpec,
     *,
@@ -274,20 +324,9 @@ def resolve_frame_timeline(
     n = int(n_frames)
     if n < 1:
         raise ModelError(f"n_frames must be >= 1, got {n_frames}.")
-    if temporal.dates is not None:
-        if len(temporal.dates) != n:
-            raise ModelError(
-                f"TemporalSpec.at declares {len(temporal.dates)} acquisition date(s) but "
-                f"the model received {n} frame(s); give one date per frame."
-            )
-        return FrameTimeline(tuple(temporal.dates), "acquisition")
-    if dates is not None:
-        if len(dates) != n:
-            raise ModelError(
-                f"The fetch picked {len(dates)} scene date(s) for {n} frame(s); "
-                "the frames and their dates must come from the same fetch."
-            )
-        return FrameTimeline(tuple(str(d) for d in dates), "selected")
+    known = known_frame_timeline(temporal, n_frames=n, dates=dates)
+    if known is not None:
+        return known
     start, end = temporal_to_start_end(temporal)
     if bins is not None and len(bins) == n:
         return FrameTimeline(tuple(_bin_date(a, b, regime.anchor) for a, b in bins), "window")
