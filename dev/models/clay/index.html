@@ -2693,7 +2693,7 @@
 </tr>
 </tbody>
 </table>
-<p>A median composite has no acquisition hour, so the hour term is encoded at <code>0</code> (midnight), matching date-only usage in the official tutorials.</p>
+<p>The image's date (the window midpoint, or the date declared with <code>TemporalSpec.at</code>) has no time of day, so the hour term is encoded at <code>12</code> (noon): optical scenes are taken in daylight, and midnight would place every image at an hour no scene has.</p>
 <hr />
 <h2 id="architecture-concept">Architecture Concept<a class="headerlink" href="#architecture-concept" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
