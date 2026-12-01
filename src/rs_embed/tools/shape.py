@@ -479,6 +479,18 @@ def geo_roi_from_meta(
     return tuple(float(v) for v in rw)  # type: ignore[return-value]
 
 
+def tile_fetch_meta(fetch_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The ``fetch_meta`` of one tile of a tiled input: all keys but ``roi_window_geo``.
+
+    The ROI window is relative to the whole input, so it is cropped once on the
+    stitched grid, never per tile. Every other key (frame dates, fetch
+    provenance) describes each tile as much as the whole input, since tiles keep
+    every frame. ``None`` when nothing is left.
+    """
+    out = {k: v for k, v in (fetch_meta or {}).items() if k != "roi_window_geo"}
+    return out or None
+
+
 def roi_fetch_meta(
     geo_roi: tuple[float, float, float, float],
 ) -> dict[str, Any] | None:

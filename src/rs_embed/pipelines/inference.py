@@ -32,7 +32,7 @@ from ..tools.runtime import (
 )
 from ..tools.runtime import call_embedder_get_embedding as _runtime_call_embedder_get_embedding
 from ..tools.serialization import embedding_to_numpy, input_cache_key, jsonable
-from ..tools.shape import geo_roi_from_meta
+from ..tools.shape import geo_roi_from_meta, tile_fetch_meta
 from ..tools.tiling import (
     _aggregate_tiled_embeddings,
     _build_tile_prep_meta,
@@ -539,16 +539,11 @@ class InferenceEngine:
                 all_tiles.extend(tiles)
                 all_tile_spatials.extend(tile_spatials_pt)
                 img_fmeta = get_fetch_meta_fn(i) if get_fetch_meta_fn is not None else None
+                # Cropped once on the stitched grid; each tile gets the rest of
+                # the meta. Whole-input items keep the ROI window: the
+                # embedder-side crop is the correct one there.
                 roi_by_idx[i] = geo_roi_from_meta(img_fmeta)
-                if img_fmeta is not None and "roi_window_geo" in img_fmeta:
-                    # The image-level ROI window is relative to the whole input,
-                    # not to any single tile: cropping per tile would be wrong.
-                    # Strip it here and crop once on the stitched grid instead;
-                    # other provenance keys (e.g. unit-scale flags) still apply
-                    # per tile. Whole-input items keep it: the embedder-side
-                    # crop is the correct one there.
-                    img_fmeta = {k: v for k, v in img_fmeta.items() if k != "roi_window_geo"}
-                all_tile_fetch_metas.extend([img_fmeta] * len(tiles))
+                all_tile_fetch_metas.extend([tile_fetch_meta(img_fmeta)] * len(tiles))
                 tile_map[i] = (flat_start, len(tiles), tile_metas, h, w, snapped_from)
 
             # Whole inputs use the single-point tiler's rule (whole_input_config):

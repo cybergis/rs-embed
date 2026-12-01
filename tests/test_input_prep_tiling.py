@@ -1292,3 +1292,97 @@ def test_env_tile_snap_frac_rejects_out_of_range(monkeypatch):
     monkeypatch.setenv("RS_EMBED_TILE_SNAP_FRAC", "0.9")
     with pytest.raises(Exception, match=r"\[0, 0.5\]"):
         _resolve_input_prep_spec(None)
+
+
+# ── fetch meta reaches every tile ───────────────────────────────────
+
+
+class _SerialMetaEmbedder:
+    """Single-call only: tiles go through get_embedding one by one."""
+
+    model_name = "fake_meta_serial"
+
+    def __init__(self):
+        self.tile_metas = []
+
+    def describe(self):
+        return {"defaults": {"image_size": 4}}
+
+    def get_embedding(
+        self,
+        *,
+        spatial,
+        temporal=None,
+        sensor=None,
+        output=OutputSpec.pooled(),
+        backend="gee",
+        device="cpu",
+        input_chw=None,
+        fetch_meta=None,
+    ):
+        self.tile_metas.append(fetch_meta)
+        x = np.asarray(input_chw, dtype=np.float32)
+        return Embedding(data=x[0, :1].copy(), meta={"grid_hw": tuple(x.shape[-2:])})
+
+
+class _BatchMetaEmbedder(_SerialMetaEmbedder):
+    """Batch-capable; ``fail_batch`` exercises the serial retry after a batch error."""
+
+    def __init__(self, fail_batch=False):
+        super().__init__()
+        self.fail_batch = fail_batch
+        self.batch_metas = None
+
+    def get_embeddings_batch_from_inputs(
+        self,
+        *,
+        spatials,
+        input_chws,
+        temporal=None,
+        sensor=None,
+        output=OutputSpec.pooled(),
+        backend="gee",
+        device="cpu",
+        fetch_metas=None,
+    ):
+        if self.fail_batch:
+            raise RuntimeError("batch failed")
+        self.batch_metas = fetch_metas
+        return [
+            self.get_embedding(spatial=sp, output=output, input_chw=x, fetch_meta=m)
+            for sp, x, m in zip(spatials, input_chws, fetch_metas, strict=True)
+        ]
+
+
+@pytest.mark.parametrize(
+    "embedder",
+    [_SerialMetaEmbedder(), _BatchMetaEmbedder(), _BatchMetaEmbedder(fail_batch=True)],
+    ids=["serial", "batch", "batch-retry"],
+)
+def test_every_tile_gets_the_inputs_fetch_meta_without_the_roi_window(embedder):
+    """Tiles keep all frames, so e.g. fetched frame dates hold for each tile; the ROI
+    window is relative to the whole input and is cropped once on the stitched grid."""
+    x = np.arange(2 * 8 * 8, dtype=np.float32).reshape(2, 8, 8)  # [T=2, H, W] single band
+    fetch_meta = {
+        "roi_window_geo": (0.0, 0.0, 1.0, 1.0),
+        "frame_dates": ["2022-06-04", "2022-06-19"],
+    }
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the batch-retry warning
+        _call_embedder_get_embedding_with_input_prep(
+            embedder=embedder,
+            spatial=_bbox(),
+            temporal=None,
+            sensor=None,
+            output=OutputSpec.grid(),
+            backend="gee",
+            device="cpu",
+            input_chw=x,
+            input_prep=InputPrepSpec.tile(tile_size=4, max_tiles=16),
+            fetch_meta=fetch_meta,
+        )
+    assert len(embedder.tile_metas) == 4
+    assert all(m == {"frame_dates": ["2022-06-04", "2022-06-19"]} for m in embedder.tile_metas)
+    assert "roi_window_geo" in fetch_meta  # the caller's dict is not mutated

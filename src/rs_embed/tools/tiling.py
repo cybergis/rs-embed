@@ -27,6 +27,9 @@ from ..core.specs import (
 )
 from .output import normalize_embedding_output as _normalize_embedding_output
 from .runtime import (
+    _embedder_method_accepts_parameter,
+)
+from .runtime import (
     call_embedder_get_embedding as _call_embedder_get_embedding,
 )
 from .runtime import (
@@ -44,7 +47,7 @@ from .runtime import (
 )
 from .runtime import whole_input_config as _whole_input_config
 from .serialization import embedding_to_numpy as _embedding_to_numpy
-from .shape import geo_roi_from_meta, roi_is_full, roi_token_box
+from .shape import geo_roi_from_meta, roi_is_full, roi_token_box, tile_fetch_meta
 
 # ---------------------------------------------------------------------------
 # Preprocessing contract version
@@ -923,6 +926,9 @@ def _call_embedder_get_embedding_tiled(
         fill_value=fill_value,
     )
 
+    # Every tile keeps all frames of the input, so the input's fetch meta (e.g.
+    # the dates of fetched frames) describes each tile too.
+    tile_fmeta = tile_fetch_meta(fetch_meta)
     can_batch_tiles = _supports_prefetched_batch_api(embedder) and (
         tiled_model_config is None
         or _embedder_accepts_model_config(type(embedder), "get_embeddings_batch_from_inputs")
@@ -940,6 +946,10 @@ def _call_embedder_get_embedding_tiled(
             }
             if tiled_model_config is not None:
                 batch_kwargs["model_config"] = tiled_model_config
+            if tile_fmeta is not None and _embedder_method_accepts_parameter(
+                type(embedder), "get_embeddings_batch_from_inputs", "fetch_metas"
+            ):
+                batch_kwargs["fetch_metas"] = [tile_fmeta] * len(tiles)
             tile_embs = embedder.get_embeddings_batch_from_inputs(
                 **batch_kwargs,
             )
@@ -967,6 +977,7 @@ def _call_embedder_get_embedding_tiled(
                     backend=backend,
                     device=device,
                     input_chw=tiles[i],
+                    fetch_meta=tile_fmeta,
                 )
                 for i in range(len(tiles))
             ]
@@ -982,6 +993,7 @@ def _call_embedder_get_embedding_tiled(
                 backend=backend,
                 device=device,
                 input_chw=tiles[i],
+                fetch_meta=tile_fmeta,
             )
             for i in range(len(tiles))
         ]
