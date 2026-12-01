@@ -307,6 +307,38 @@ def test_base_fetch_input_fetches_the_frames_the_request_config_plans(monkeypatc
     assert fetched == [5]
 
 
+def test_base_fetch_input_returns_the_dates_of_the_scenes_it_picked():
+    """A scene plan's frames are dated by the fetch; the dates travel in its meta."""
+    import numpy as np
+
+    from rs_embed.core.specs import ModelInputSpec, PointBuffer, SensorSpec, TemporalSpec
+    from rs_embed.embedders.base import EmbedderBase
+    from rs_embed.tools.temporal import FramePlan, equal_frame_plan
+
+    class _Provider:
+        def list_acquisitions(self, *, spatial, temporal, collection):
+            return [("2022-06-04", 40.0), ("2022-06-09", 5.0), ("2022-06-24", 20.0)]
+
+        def fetch_multiframe_collection_raw_tchw(self, *, n_frames, bands, **kw):
+            return np.ones((n_frames, len(bands), 4, 4), dtype=np.float32)
+
+    class _SceneModel(EmbedderBase):
+        model_name = "scene_dummy"
+        input_spec = ModelInputSpec(collection="C", bands=("B1",), temporal_mode="multi")
+
+        def sample_frames(self, temporal, model_config=None):
+            return FramePlan(equal_frame_plan(temporal, 3).bins, frames="scene")
+
+    fr = _SceneModel().fetch_input(
+        _Provider(),
+        spatial=PointBuffer(lon=0.0, lat=0.0, buffer_m=10),
+        temporal=TemporalSpec.range("2022-06-01", "2022-07-01"),
+        sensor=SensorSpec(collection="C", bands=("B1",)),
+    )
+    assert fr.meta["frame_dates"] == ["2022-06-09", "2022-06-24"]  # 06-11..06-21 had no scene
+    assert fr.data.shape[0] == 2
+
+
 def test_base_fetch_input_multi_defaults_temporal_like_get_embedding(monkeypatch):
     """fetch_input(temporal=None) must use the temporal_to_range default window.
 

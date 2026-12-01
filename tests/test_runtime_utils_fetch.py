@@ -524,3 +524,93 @@ def test_a_declared_date_is_fetched_as_its_day_whatever_window_the_spec_carries(
         sensor=SensorSpec(collection="C", bands=("B1",), cloudy_pct=30),
     )
     assert seen["window"] == ("2024-04-03", "2024-04-04")  # not a year without cloud filter
+
+
+# ── one scene per bin ──────────────────────────────────────────────
+
+_SUMMER = TemporalSpec.range("2022-06-01", "2022-07-01")
+_THIRDS = (("2022-06-01", "2022-06-11"), ("2022-06-11", "2022-06-21"), ("2022-06-21", "2022-07-01"))
+
+
+class _ListingProvider:
+    def __init__(self, listed):
+        self.listed = listed
+        self.multi_calls = []
+
+    def list_acquisitions(self, *, spatial, temporal, collection):
+        return list(self.listed)
+
+    def fetch_multiframe_collection_raw_tchw(self, **kwargs):
+        self.multi_calls.append(kwargs)
+        n = int(kwargs["n_frames"])
+        return np.arange(n * 2 * 4, dtype=np.float32).reshape(n, 2, 2, 2)
+
+
+def test_each_bin_gives_its_least_cloudy_day_and_an_empty_bin_none():
+    listed = [
+        ("2022-06-04", 80.0),
+        ("2022-06-09", 12.0),
+        ("2022-06-02", 12.0),  # same cloud as 06-09: the earlier day wins
+        ("2022-06-24", None),  # unknown cloud ranks last
+        ("2022-06-29", 95.0),  # very cloudy is still picked: cloud only ranks days
+    ]
+    dates = ru.select_scene_dates(
+        _ListingProvider(listed), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
+    )
+    assert dates == ("2022-06-02", "2022-06-29")  # nothing in 06-11..06-21
+
+
+def test_a_window_without_any_scene_or_listing_raises():
+    with pytest.raises(ModelError, match="No 'C' acquisition over the ROI between 2022-06-01"):
+        ru.select_scene_dates(
+            _ListingProvider([]), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
+        )
+
+    class _NoListing:
+        def list_acquisitions(self, **kw):
+            raise ProviderError("Provider 'x' does not list acquisitions.")
+
+    with pytest.raises(ModelError, match="does not list acquisitions"):
+        ru.select_scene_dates(
+            _NoListing(), spatial=_BOX, temporal=_SUMMER, bins=_THIRDS, collection="C"
+        )
+
+
+def test_a_scene_plan_fetches_the_picked_days_and_returns_them():
+    from rs_embed.tools.temporal import FramePlan
+
+    provider = _ListingProvider([("2022-06-09", 5.0), ("2022-06-14", 1.0), ("2022-06-24", 3.0)])
+    raw, dates = ru.fetch_planned_frames(
+        provider,
+        spatial=_BOX,
+        temporal=_SUMMER,
+        plan=FramePlan(_THIRDS, frames="scene"),
+        bands=("B1", "B2"),
+        collection="C",
+        cloudy_pct=30,
+    )
+    assert dates == ("2022-06-09", "2022-06-14", "2022-06-24")
+    assert raw.shape[0] == 3
+    (call,) = provider.multi_calls
+    assert call["bins"] == (
+        ("2022-06-09", "2022-06-10"),
+        ("2022-06-14", "2022-06-15"),
+        ("2022-06-24", "2022-06-25"),
+    )
+    assert (call["cloudy_pct"], call["backfill"]) == (None, False)  # the declared-date rules
+
+
+def test_a_composite_plan_fetches_its_bins_without_dates():
+    from rs_embed.tools.temporal import FramePlan
+
+    provider = _ListingProvider([])
+    raw, dates = ru.fetch_planned_frames(
+        provider,
+        spatial=_BOX,
+        temporal=_SUMMER,
+        plan=FramePlan(_THIRDS),
+        bands=("B1", "B2"),
+        collection="C",
+    )
+    assert dates is None and raw.shape[0] == 3
+    assert "backfill" not in provider.multi_calls[0]

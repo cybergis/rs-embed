@@ -196,3 +196,23 @@ def test_window_sampling_options_are_still_validated_with_declared_dates():
 def test_default_sampling_fetches_the_whole_window_once():
     plan = EmbedderBase().plan_frames(WINDOW)
     assert plan.bins == (("2022-04-01", "2022-10-01"),)
+
+
+# ── dates of scenes a fetch picked ─────────────────────────────────
+
+
+def test_fetched_scene_dates_are_the_frame_dates():
+    tl = resolve_frame_timeline(
+        WINDOW, n_frames=2, regime=MID, bins=[("x", "y")] * 2, dates=["2022-04-03", "2022-06-09"]
+    )
+    assert tl == FrameTimeline(("2022-04-03", "2022-06-09"), "selected")
+    with pytest.raises(ModelError, match="picked 2 scene date"):
+        resolve_frame_timeline(WINDOW, n_frames=3, regime=MID, dates=["2022-04-03", "2022-06-09"])
+    # declared dates still come first
+    declared = TemporalSpec.at("2022-04-05", "2022-06-01")
+    assert (
+        resolve_frame_timeline(
+            declared, n_frames=2, regime=MID, dates=["2022-04-03", "2022-06-09"]
+        ).source
+        == "acquisition"
+    )

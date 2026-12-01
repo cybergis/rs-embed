@@ -199,6 +199,27 @@ class ProviderBase:
             f"Provider '{self.name}' does not implement multi-frame collection fetch support."
         )
 
+    def list_acquisitions(
+        self,
+        *,
+        spatial: SpatialSpec,
+        temporal: TemporalSpec,
+        collection: str,
+    ) -> list[tuple[str, float | None]]:
+        """List the days *collection* imaged the ROI within *temporal*.
+
+        Returns ``(date, cloud_pct)`` pairs in date order: the UTC date
+        (``YYYY-MM-DD``) of each acquisition day and its scene-level cloud
+        cover in percent (``None`` when the collection has none). Models that
+        fetch one scene per frame pick their frames from this list.
+
+        Raises
+        ------
+        ProviderError
+            If this provider cannot list acquisitions.
+        """
+        raise ProviderError(f"Provider '{self.name}' does not list acquisitions.")
+
     def fetch_collection_patch_all_bands_chw(
         self,
         *,

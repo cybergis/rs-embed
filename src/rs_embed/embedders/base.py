@@ -261,7 +261,7 @@ class EmbedderBase:
 
         from ..providers.fetch import (
             fetch_collection_patch_chw,
-            fetch_multiframe_patch_raw_tchw,
+            fetch_planned_frames,
             sensor_fetch_kwargs,
         )
         from ..tools.shape import roi_fetch_meta
@@ -274,13 +274,14 @@ class EmbedderBase:
         # The spec's temporal_mode selects single-composite vs. equal-divided
         # time-series fetch; both are collection-agnostic and fully driven by
         # the resolved SensorSpec.
+        frame_dates: tuple[str, ...] | None = None
         if spec.temporal_mode == "multi":
             # The model's own frame plan (sample_frames), as on its direct path.
-            raw = fetch_multiframe_patch_raw_tchw(
+            raw, frame_dates = fetch_planned_frames(
                 provider,
                 spatial=spatial,
                 temporal=temporal,
-                bins=self.plan_frames(temporal, model_config).bins,
+                plan=self.plan_frames(temporal, model_config),
                 **sensor_fetch_kwargs(fetch_sensor),
             )
         else:
@@ -291,7 +292,12 @@ class EmbedderBase:
                 **sensor_fetch_kwargs(fetch_sensor),
             )
 
-        return FetchResult(data=raw, meta=roi_fetch_meta(geo_roi) or {})
+        meta = dict(roi_fetch_meta(geo_roi) or {})
+        if frame_dates is not None:
+            # The dates of the frames travel with them (JSON-native), never on
+            # self: one embedder instance serves concurrent export fetches.
+            meta["frame_dates"] = list(frame_dates)
+        return FetchResult(data=raw, meta=meta)
 
     def resolve_input_image_size(
         self,

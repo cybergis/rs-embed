@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -17,6 +17,7 @@ from .fetch import fetch_bins_concurrently, s1_collection_id
 from .gee_utils import (
     _bbox_recursive_fallback,
     _build_s1_dualpol_collection,
+    _cloud_property_for_collection,
     _collection_size_or_none,
     _compute_pixels_chw,
     _fetch_with_bbox_fallback,
@@ -58,6 +59,26 @@ def _describe_bin(start: str, end: str) -> str:
     if date.fromisoformat(end) - date.fromisoformat(start) == timedelta(days=1):
         return start
     return f"{start}..{end}"
+
+
+def _acquisitions_by_day(
+    times_ms: Sequence[Any], clouds: Sequence[Any] | None
+) -> list[tuple[str, float | None]]:
+    """``(UTC date, mean cloud %)`` per acquisition day, in date order.
+
+    Granules of one day (an ROI on tile edges, overlapping orbits) are one
+    acquisition; their cloud covers are averaged. Clouds are unknown (``None``)
+    when they are missing or do not line up with the times.
+    """
+    if clouds is None or len(clouds) != len(times_ms):
+        clouds = [None] * len(times_ms)
+    by_day: dict[str, list[float]] = {}
+    for t, c in zip(times_ms, clouds, strict=True):
+        day = datetime.fromtimestamp(float(t) / 1000.0, tz=UTC).date().isoformat()
+        by_day.setdefault(day, [])
+        if c is not None:
+            by_day[day].append(float(c))
+    return [(day, sum(cs) / len(cs) if cs else None) for day, cs in sorted(by_day.items())]
 
 
 class GEEProvider(ProviderBase):
@@ -433,6 +454,34 @@ class GEEProvider(ProviderBase):
             fetch_fn=_do,
             n_bands=len(tuple(bands)),
         )
+
+    def list_acquisitions(
+        self,
+        *,
+        spatial: SpatialSpec,
+        temporal: TemporalSpec,
+        collection: str,
+    ) -> list[tuple[str, float | None]]:
+        import ee
+
+        temporal.validate()
+        region = self.get_region(spatial)
+        col = (
+            ee.ImageCollection(str(collection))
+            .filterDate(temporal.start, temporal.end)
+            .filterBounds(region)
+        )
+        cloud_prop = _cloud_property_for_collection(str(collection))
+        arrays = [col.aggregate_array("system:time_start")]
+        if cloud_prop is not None:
+            arrays.append(col.aggregate_array(cloud_prop))
+        try:
+            values = ee.List(arrays).getInfo()
+        except Exception as e:
+            raise ProviderError(
+                f"Failed to list {str(collection)!r} acquisitions over the ROI: {e}"
+            ) from e
+        return _acquisitions_by_day(values[0], values[1] if cloud_prop is not None else None)
 
     def _require_images_in_bins(
         self,

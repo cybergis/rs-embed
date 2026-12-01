@@ -14,7 +14,7 @@ import numpy as np
 from ..core.errors import ModelError, ProviderError
 from ..core.products import collection_for_product, product_for_collection
 from ..core.specs import SensorSpec, SpatialSpec, TemporalSpec
-from ..tools.temporal import declared_frame_plan, split_temporal_range
+from ..tools.temporal import FramePlan, declared_frame_plan, split_temporal_range
 from .base import ProviderBase
 
 # Per-time-bin fetches can run inside callers that are already concurrent (export
@@ -442,6 +442,83 @@ def fetch_multiframe_patch_raw_tchw(
     if declared is None:
         _warn_if_backfilled_frames(arr, collection=str(collection))
     return arr
+
+
+def select_scene_dates(
+    provider: ProviderBase,
+    *,
+    spatial: SpatialSpec,
+    temporal: TemporalSpec,
+    bins: Sequence[tuple[str, str]],
+    collection: str,
+) -> tuple[str, ...]:
+    """One acquisition date per bin: the bin's day with the least scene cloud.
+
+    Cloud cover only ranks the days of a bin, it never rules one out (models
+    that take scenes were trained on cloudy ones too). Ties go to the earliest
+    day; days without a cloud value come last. A bin without any acquisition
+    yields no date; a window without any raises.
+    """
+    try:
+        listed = provider.list_acquisitions(
+            spatial=spatial, temporal=temporal, collection=str(collection)
+        )
+    except ProviderError as exc:
+        raise ModelError(str(exc)) from exc
+    picked: list[str] = []
+    for start, end in bins:
+        days = [(d, c) for d, c in listed if str(start) <= d < str(end) and d not in picked]
+        if days:
+            picked.append(min(days, key=lambda dc: (dc[1] is None, dc[1] or 0.0, dc[0]))[0])
+    if not picked:
+        raise ModelError(
+            f"No {str(collection)!r} acquisition over the ROI between "
+            f"{temporal.start} and {temporal.end}."
+        )
+    return tuple(sorted(picked))
+
+
+def fetch_planned_frames(
+    provider: ProviderBase,
+    *,
+    spatial: SpatialSpec,
+    temporal: TemporalSpec,
+    plan: FramePlan,
+    bands: Sequence[str],
+    collection: str,
+    scale_m: int = 10,
+    cloudy_pct: int | None = 30,
+    composite: str = "median",
+    fill_value: float = 0.0,
+) -> tuple[np.ndarray, tuple[str, ...] | None]:
+    """Fetch the frames of *plan* as raw ``[T,C,H,W]``, with their dates when known.
+
+    Declared dates (``TemporalSpec.at``) and the scenes a ``"scene"`` plan
+    picks (:func:`select_scene_dates`) are fetched one day per frame under the
+    declared-date rules (no scene cloud filter, no back-fill) and returned with
+    the array; the caller hands them on as ``frame_dates``. A ``"composite"``
+    plan composites each bin and returns ``None`` for the dates.
+    """
+    kwargs: dict[str, Any] = dict(
+        spatial=spatial,
+        bands=bands,
+        collection=collection,
+        scale_m=scale_m,
+        cloudy_pct=cloudy_pct,
+        composite=composite,
+        fill_value=fill_value,
+    )
+    if temporal.dates is not None:
+        raw = fetch_multiframe_patch_raw_tchw(provider, temporal=temporal, bins=plan.bins, **kwargs)
+        return raw, tuple(temporal.dates)
+    if plan.frames == "scene":
+        dates = select_scene_dates(
+            provider, spatial=spatial, temporal=temporal, bins=plan.bins, collection=collection
+        )
+        raw = fetch_multiframe_patch_raw_tchw(provider, temporal=TemporalSpec.at(*dates), **kwargs)
+        return raw, dates
+    raw = fetch_multiframe_patch_raw_tchw(provider, temporal=temporal, bins=plan.bins, **kwargs)
+    return raw, None
 
 
 def _stack_binned_frames(

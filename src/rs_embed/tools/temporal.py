@@ -147,11 +147,14 @@ class FramePlan:
     Built once per request by ``EmbedderBase.plan_frames``; the provider fetch,
     every prefetch path and the frame dates all read the same plan. ``meta``
     describes how the frames were chosen (``temporal_mode``,
-    ``temporal_sampling``, ...) for the embedding meta.
+    ``temporal_sampling``, ...) for the embedding meta. ``frames`` says what
+    fills a bin: a ``"composite"`` of its scenes, or one ``"scene"`` picked
+    from it (dated by its acquisition; a bin without a scene yields no frame).
     """
 
     bins: tuple[tuple[str, str], ...]
     meta: dict[str, Any] = field(default_factory=dict)
+    frames: Literal["composite", "scene"] = "composite"
 
     @property
     def n_frames(self) -> int:
@@ -181,7 +184,7 @@ def equal_frame_plan(
 # Per-frame dates of time-encoding models
 # ---------------------------------------------------------------------------
 
-FrameDateSource = Literal["acquisition", "window"]
+FrameDateSource = Literal["acquisition", "selected", "window"]
 
 
 @dataclass(frozen=True)
@@ -220,9 +223,11 @@ class FrameTimeline:
     ----------
     dates : tuple[str, ...]
         One ISO date per frame.
-    source : {"acquisition", "window"}
-        ``"acquisition"``: declared with ``TemporalSpec.at``. ``"window"``:
-        derived from the temporal window (frame bins or the window midpoint).
+    source : {"acquisition", "selected", "window"}
+        ``"acquisition"``: declared with ``TemporalSpec.at``. ``"selected"``:
+        acquisition dates of the scenes a fetch picked from the window.
+        ``"window"``: derived from the temporal window (frame bins or the
+        window midpoint).
     """
 
     dates: tuple[str, ...]
@@ -247,6 +252,7 @@ def resolve_frame_timeline(
     n_frames: int,
     regime: TemporalRegime,
     bins: Sequence[tuple[str, str]] | None = None,
+    dates: Sequence[str] | None = None,
 ) -> FrameTimeline:
     """Date each of *n_frames* frames, the single source of per-frame dates.
 
@@ -254,11 +260,14 @@ def resolve_frame_timeline(
 
     1. ``temporal.dates`` (``TemporalSpec.at``) are the acquisition dates and
        must count exactly *n_frames*.
-    2. *bins* (the time bins the frames were fetched with) are used when they
+    2. *dates* are the acquisition dates of scenes the fetch picked
+       (``frame_dates`` in the fetch meta, source ``"selected"``) and must
+       count exactly *n_frames*.
+    3. *bins* (the time bins the frames were fetched with) are used when they
        count exactly *n_frames*, each dated by ``regime.anchor`` -- also for a
        single bin.
-    3. A single frame is a composite of the whole window, dated at its midpoint.
-    4. Otherwise the window is split into *n_frames* equal bins, dated by
+    4. A single frame is a composite of the whole window, dated at its midpoint.
+    5. Otherwise the window is split into *n_frames* equal bins, dated by
        ``regime.anchor``; a window too short to split that far repeats its
        last date.
     """
@@ -272,6 +281,13 @@ def resolve_frame_timeline(
                 f"the model received {n} frame(s); give one date per frame."
             )
         return FrameTimeline(tuple(temporal.dates), "acquisition")
+    if dates is not None:
+        if len(dates) != n:
+            raise ModelError(
+                f"The fetch picked {len(dates)} scene date(s) for {n} frame(s); "
+                "the frames and their dates must come from the same fetch."
+            )
+        return FrameTimeline(tuple(str(d) for d in dates), "selected")
     start, end = temporal_to_start_end(temporal)
     if bins is not None and len(bins) == n:
         return FrameTimeline(tuple(_bin_date(a, b, regime.anchor) for a, b in bins), "window")
