@@ -218,14 +218,18 @@ def _spatial_center_lon_lat(spatial: SpatialSpec) -> tuple[float, float]:
     raise ModelError(f"Unsupported SpatialSpec: {type(spatial)}")
 
 
-# Clay conditions on one acquisition time per image (week of year; hour 0).
+# Clay conditions on one acquisition time per image (week of year + hour).
 _CLAY_REGIME = TemporalRegime(anchor="mid", max_frames=1)
+# Frame dates are days without a time of day; optical scenes are taken in
+# daylight, so the hour term is encoded at noon rather than midnight.
+_CLAY_DATE_HOUR = 12
 
 
 def _clay_time_vec(t: TemporalSpec) -> tuple[np.ndarray, FrameTimeline]:
     """Time encoding of the image's date: its declared acquisition date, else the window midpoint."""
     timeline = resolve_frame_timeline(t, n_frames=1, regime=_CLAY_REGIME)
-    return _normalize_clay_timestamp(datetime.fromisoformat(timeline.dates[0])), timeline
+    dt = datetime.fromisoformat(timeline.dates[0]).replace(hour=_CLAY_DATE_HOUR)
+    return _normalize_clay_timestamp(dt), timeline
 
 
 # -----------------------------
@@ -524,6 +528,9 @@ class ClayEmbedder(EmbedderBase):
         mean when a rectangular ROI was fetch-square enlarged
       - OutputSpec.grid():   (D, Ht, Wt) patch-token grid, 32x32 for 256/patch8
     """
+
+    # Since 0.4.0: the hour term of the time encoding is noon, not midnight.
+    _output_revision = 1
 
     # Clay needs a square token grid → base.fetch_input enlarges a rectangular
     # ROI to a square of real imagery; the output is cropped back to the ROI.
