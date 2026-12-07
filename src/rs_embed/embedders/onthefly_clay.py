@@ -529,7 +529,7 @@ class ClayEmbedder(EmbedderBase):
       - OutputSpec.grid():   (D, Ht, Wt) patch-token grid, 32x32 for 256/patch8
     """
 
-    # Since 0.4.0: the hour term of the time encoding is noon, not midnight.
+    # Revision 1 (0.5.0): the hour term of the time encoding is noon, not midnight.
     _output_revision = 1
 
     # Clay needs a square token grid → base.fetch_input enlarges a rectangular

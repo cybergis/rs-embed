@@ -562,7 +562,7 @@ class AgriFMEmbedder(EmbedderBase):
     # ROI to a square of real imagery; the output is cropped back to the ROI.
     _requires_square_input = True
     _fixed_input_bands = True
-    # Since 0.4.0: AgriFM's band order; one picked scene per frame.
+    # Revision 1 (0.5.0): AgriFM's band order; one picked scene per frame.
     _output_revision = 1
     DEFAULT_FETCH_WORKERS = 8
     DEFAULT_IMAGE_SIZE = 224

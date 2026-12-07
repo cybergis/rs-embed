@@ -472,7 +472,7 @@ class TerraFMBEmbedder(EmbedderBase):
     - OutputSpec.grid():  grid [D, Ht, Wt] (model-native feature map grid)
     """
 
-    # Since 0.4.0: TerraFM's published S2/S1 preprocessing and L2A stem.
+    # Revision 1 (0.5.0): TerraFM's published S2/S1 preprocessing and L2A stem.
     _output_revision = 1
 
     # Square-input model: marks it for the API tiling path (its own fetch_input
