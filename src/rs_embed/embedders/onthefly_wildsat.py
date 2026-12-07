@@ -931,7 +931,7 @@ def _wildsat_forward_batch(
 
 @register("wildsat")
 class WildSATEmbedder(EmbedderBase):
-    # Since 0.4.0: S2 L1C rendered as TCI by default.
+    # Revision 1 (0.5.0): S2 L1C rendered as TCI by default.
     _output_revision = 1
     # WildSAT (ViT/CNN) needs a square input → base.fetch_input enlarges a
     # rectangular ROI to a square of real imagery; the ViT token grid (when

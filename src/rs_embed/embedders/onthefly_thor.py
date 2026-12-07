@@ -1061,7 +1061,7 @@ def _thor_forward_single(
 
 @register("thor")
 class THORBaseEmbedder(EmbedderBase):
-    # Since 0.4.0: S1 as dB with THOR's statistics; inputs clipped to ±5σ.
+    # Revision 1 (0.5.0): S1 as dB with THOR's statistics; inputs clipped to ±5σ.
     _output_revision = 1
     # Square-input model: its own fetch_input enlarges a rectangular ROI to a
     # square of real imagery (in addition to the native_snap per-input squaring)

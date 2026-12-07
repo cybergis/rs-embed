@@ -1033,7 +1033,7 @@ class PrithviEOV2S2_6B_Embedder(EmbedderBase):
       - grid: token map [D,H,W] (exclude CLS if present)
     """
 
-    # Since 0.4.0: S2 standardized with the pretraining mean/std.
+    # Revision 1 (0.5.0): S2 standardized with the pretraining mean/std.
     _output_revision = 1
 
     # Prithvi's grid reshape needs a square token grid → enlarge a rectangular
