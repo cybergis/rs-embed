@@ -45,6 +45,15 @@ def _register_builtin_providers() -> None:
         # but record the cause for get_provider's error message.
         _PROVIDER_IMPORT_ERRORS["gee"] = e
 
+    # The STAC provider imports without odc-stac / pystac-client (they load on
+    # first use), so it is always registered; ensure_ready() reports a missing extra.
+    try:
+        mod = importlib.import_module(f"{__name__}.stac")
+        _PROVIDER_REGISTRY.setdefault("stac", mod.StacProvider)
+        _PROVIDER_IMPORT_ERRORS.pop("stac", None)
+    except Exception as e:
+        _PROVIDER_IMPORT_ERRORS["stac"] = e
+
 
 def register_provider(name: str, provider_cls: type[ProviderBase]) -> None:
     _register_builtin_providers()
@@ -96,6 +105,12 @@ def __getattr__(name: str):
         if cls is None:
             raise AttributeError("GEEProvider is unavailable in this environment.")
         return cls
+    if name == "StacProvider":
+        _register_builtin_providers()
+        cls = _PROVIDER_REGISTRY.get("stac")
+        if cls is None:
+            raise AttributeError("StacProvider is unavailable in this environment.")
+        return cls
     raise AttributeError(name)
 
 
@@ -103,6 +118,7 @@ __all__ = [
     "Acquisition",
     "ProviderBase",
     "GEEProvider",
+    "StacProvider",
     "get_provider",
     "register_provider",
     "list_providers",

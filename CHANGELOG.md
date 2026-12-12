@@ -8,6 +8,10 @@ The format is based on Keep a Changelog, and the project follows Semantic Versio
 
 ## [Unreleased]
 
+### Added
+
+- **`stac` provider (`backend="stac"`)** reads Sentinel-2 L2A/L1C from Element 84 Earth Search and HLS S30 from CMR-STAC with `odc-stac`, with no Earth Engine account. Install with `rs-embed[stac]`. See `docs/stac_provider.md`.
+
 ## [0.5.0] — 2026-12-06
 
 Ten on-the-fly models now prepare their input closer to how they were pretrained, so their embeddings change: read the upgrade notes before comparing with 0.4.x results. You can also declare each frame's acquisition date with `TemporalSpec.at(...)` and fetch other imagery products with `FetchSpec(product=...)`.
