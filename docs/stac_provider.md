@@ -25,12 +25,13 @@ Set `RS_EMBED_DEFAULT_PROVIDER=stac` to make it the default for `backend="auto"`
 
 | STAC collection | Catalogue | Access |
 |---|---|---|
-| `sentinel-2-l2a`, `sentinel-2-l1c` | Element 84 Earth Search `https://earth-search.aws.element84.com/v1` | anonymous (`s3://sentinel-cogs`) |
+| `sentinel-2-l2a` | Element 84 Earth Search `https://earth-search.aws.element84.com/v1` | anonymous (`s3://sentinel-cogs`) |
+| `sentinel-2-l1c` | same catalogue | requester-pays (`s3://sentinel-s2-l1c`); needs AWS credentials |
 | `HLSS30_2.0` | NASA CMR-STAC `https://cmr.earthdata.nasa.gov/stac/LPCLOUD` | Earthdata Login in `~/.netrc` |
 
 Models keep asking for their default collection (`COPERNICUS/S2_SR_HARMONIZED`, ...); the provider maps it
 to the STAC collection above. Use `RS_EMBED_STAC_URL` or `StacProvider(catalog_url=...)` to point every
-source at another catalogue (a private STAC, for example). Sentinel-1 and Landsat are not supported yet:
+source at another catalogue (a private STAC, for example). Models whose default is L1C (`dofa`, `galileo`, `satmaepp`) need AWS credentials, or `fetch=FetchSpec(product="s2_l2a")`, which runs with a `ProductShiftWarning`. Sentinel-1 and Landsat are not supported yet:
 their public copies are requester-pays.
 
 ## Behaviour that matches the GEE path

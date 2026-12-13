@@ -251,3 +251,20 @@ def test_catalog_url_override_from_env(monkeypatch):
     assert StacProvider().catalog_url == "https://example.test/stac"
     assert StacProvider(catalog_url="https://x.test").catalog_url == "https://x.test"
     assert stac_mod.EARTH_SEARCH_URL.startswith("https://earth-search")
+
+
+def test_requester_pays_source_needs_credentials(monkeypatch):
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_WEB_IDENTITY_TOKEN_FILE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(stac_mod, "_have_aws_credentials", lambda: False)
+    pytest.importorskip("odc.stac")
+    src = resolve_source("COPERNICUS/S2_HARMONIZED")
+    assert src.requester_pays and not resolve_source("sentinel-2-l2a").requester_pays
+    with pytest.raises(ProviderError, match="requester-pays.*s2_l2a"):
+        StacProvider()._load_stack(
+            source=src,
+            items=[_item("a", "2024-01-01")],
+            bands=("B2",),
+            spatial=_SPATIAL,
+            scale_m=10,
+        )

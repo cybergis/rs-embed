@@ -109,6 +109,8 @@ class StacSource:
         Valid range clipped to on multi-frame fetches (as on the GEE path).
     earthdata : bool
         Reading needs Earthdata Login (netrc) credentials.
+    requester_pays : bool
+        The bucket is requester-pays: reading needs AWS credentials and bills the reader.
     """
 
     collection: str
@@ -120,6 +122,7 @@ class StacSource:
     harmonize_s2_boa: bool = False
     value_range: tuple[float, float] | None = None
     earthdata: bool = False
+    requester_pays: bool = False
     default_bands: tuple[str, ...] = field(default=())
 
     def asset_for(self, band: str) -> str:
@@ -143,6 +146,7 @@ _SOURCES: dict[str, StacSource] = {
             _S2_ASSETS,
             harmonize_s2_boa=True,
             value_range=(0.0, 10000.0),
+            requester_pays=True,  # JP2 in s3://sentinel-s2-l1c
             default_bands=tuple(_S2_ASSETS),
         ),
         StacSource(
@@ -172,6 +176,17 @@ _GEE_TO_STAC: Mapping[str, str] = {
     "COPERNICUS/S2_SR_HARMONIZED": "sentinel-2-l2a",
     "COPERNICUS/S2_HARMONIZED": "sentinel-2-l1c",
 }
+
+
+def _have_aws_credentials() -> bool:
+    if os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE"):
+        return True
+    try:
+        import boto3
+
+        return boto3.Session().get_credentials() is not None
+    except Exception:
+        return False
 
 
 def list_sources() -> tuple[str, ...]:
@@ -508,7 +523,15 @@ class StacProvider(ProviderBase):
         geobox = GeoBox((grid.height, grid.width), grid.transform, COMMON_CRS)
         assets = [source.asset_for(b) for b in bands]
         env = self._gdal_env(source)
-        if self.anonymous_s3:
+        if source.requester_pays:
+            if not _have_aws_credentials():
+                raise ProviderError(
+                    f"{source.collection!r} is stored in a requester-pays bucket and needs AWS "
+                    "credentials (they are billed for the transfer). Configure credentials, or fetch "
+                    "the open L2A product instead: FetchSpec(product='s2_l2a')."
+                )
+            env["AWS_REQUEST_PAYER"] = "requester"
+        elif self.anonymous_s3:
             env["AWS_NO_SIGN_REQUEST"] = "YES"
         try:
             with rasterio.Env(**env):
