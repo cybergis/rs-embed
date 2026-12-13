@@ -390,7 +390,7 @@ class StacProvider(ProviderBase):
             "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
             "GDAL_HTTP_MAX_RETRY": "5",
             "GDAL_HTTP_RETRY_DELAY": "1",
-            "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff",
+            "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff,.jp2",
             "GDAL_INGESTED_BYTES_AT_OPEN": "65536",  # one request for the COG header
             "GDAL_HTTP_MULTIPLEX": "YES",
             "VSI_CACHE": "TRUE",
@@ -516,7 +516,6 @@ class StacProvider(ProviderBase):
         NaN marks no-data; the per-item baseline harmonization is already applied.
         """
         import odc.stac
-        import rasterio
         from odc.geo.geobox import GeoBox
 
         grid = common_grid(spatial, scale_m=float(scale_m))
@@ -531,22 +530,30 @@ class StacProvider(ProviderBase):
                     "the open L2A product instead: FetchSpec(product='s2_l2a')."
                 )
             env["AWS_REQUEST_PAYER"] = "requester"
+            env["AWS_REGION"] = os.environ.get("AWS_REGION") or "us-west-2"
         elif self.anonymous_s3:
             env["AWS_NO_SIGN_REQUEST"] = "YES"
         try:
-            with rasterio.Env(**env):
-                ds = odc.stac.load(
-                    list(items),
-                    bands=assets,
-                    geobox=geobox,
-                    groupby="id",
-                    resampling="nearest",
-                    chunks=self.chunks,
-                    dtype=source.dtype,
-                    nodata=source.nodata,
-                )
-                if self.chunks:
-                    ds = ds.compute()
+            # odc-stac reads on worker threads, where a rasterio.Env of this thread is not
+            # seen; its process-wide default config (with a boto3-backed AWS session for
+            # signed requests) is what those threads use.
+            odc.stac.configure_rio(
+                cloud_defaults=True,
+                aws={"region_name": env["AWS_REGION"]} if source.requester_pays else None,
+                **env,
+            )
+            ds = odc.stac.load(
+                list(items),
+                bands=assets,
+                geobox=geobox,
+                groupby="id",
+                resampling="nearest",
+                chunks=self.chunks,
+                dtype=source.dtype,
+                nodata=source.nodata,
+            )
+            if self.chunks:
+                ds = ds.compute()
         except Exception as e:
             raise ProviderError(
                 f"odc.stac.load failed for {source.collection!r}: {type(e).__name__}: {e}"
