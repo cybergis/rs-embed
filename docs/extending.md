@@ -205,7 +205,7 @@ Two fetch patterns:
 
 ## Using a Provider to Fetch Satellite Data
 
-A **provider** is the system's interface to a remote data service (currently GEE). When writing an
+A **provider** is the system's interface to a remote data service (GEE, or STAC with `backend="stac"`). When writing an
 on-the-fly embedder you never instantiate a provider directly — call `self._get_provider(backend)`
 and the base class returns a ready, authenticated, cached instance.
 

@@ -113,6 +113,8 @@ nav:
           - Export API: api_export.md
           - Load API: api_load.md
           - Inspect API: api_inspect.md
+      - Providers:
+          - STAC (no Earth Engine): stac_provider.md
       - Concept:
           - Temporal Sampling: temporal_sampling.md
           - Spatial ROI Handling: spatial_roi.md
